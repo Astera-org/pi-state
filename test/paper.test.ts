@@ -7,6 +7,7 @@ import {
 	PAPER_COMMIT_HELD_REASON,
 	PAPER_COMMIT_REMINDER,
 	PAPER_COMMIT_REQUIRED_REASON,
+	PAPER_COMMIT_STALE_REASON,
 	PAPER_CONTRACT,
 	paperMessages,
 	paperSetting,
@@ -52,35 +53,54 @@ const conversation = (cycles: number) => {
 	return out;
 };
 
-const sigma = sigmaFromResult({
+/** The state_commit result pi reports for version `v`, as the Σ cache would hold it. */
+const commitResult = (version: number) => ({
 	toolName: "state_commit",
-	toolCallId: "k1",
-	text: '{"ok":true,"version":3,"doc":{"step":3}}',
+	toolCallId: `k${version}`,
+	text: `{"ok":true,"version":${version},"doc":{"step":${version}}}`,
 });
+
+const sigma = sigmaFromResult(commitResult(3));
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
-function install(options: Parameters<typeof paperSetting>[0] = {}, latest: typeof sigma = sigma) {
+/** Σ the projection reads, mutable so a test can advance it as commits land. */
+interface SigmaCell {
+	current: ReturnType<typeof commitResult> | null;
+}
+
+function install(options: Parameters<typeof paperSetting>[0] = {}, current: SigmaCell["current"] = commitResult(3)) {
 	const handlers = new Map<string, Handler>();
 	const logs: string[] = [];
+	const sigmaCell: SigmaCell = { current };
 	const config = paperSetting(options);
 	if ("condition" in config) throw new Error(config.reason);
 	installPaperMode({ on: (event, handler) => handlers.set(event, handler) }, config, {
-		sigma: () =>
-			latest === null ? null : { toolName: "state_commit", toolCallId: latest.toolCallId, text: latest.text },
+		sigma: () => sigmaCell.current,
 		now: () => 7,
 		log: (m) => logs.push(m),
 	});
 	const call = (event: string, payload: unknown) => handlers.get(event)?.(payload, {});
 	const context = (messages: unknown[]) => (call("context", { messages }) as { messages: unknown[] }).messages;
 	const roles = (messages: unknown[]) => messages.map((m) => (m as { role: string }).role);
-	return { handlers, logs, call, context, roles };
+	return { handlers, logs, call, context, roles, sigma: sigmaCell };
 }
 
 /** Delivers an assistant message with the named tool calls, then the tool_call event for `target`. */
 function toolCallOutcome(h: ReturnType<typeof install>, names: string[], target: string) {
 	h.call("message_end", { message: callsMsg(...names.map((n, i): [string, string] => [`t${i}`, n])) });
 	return h.call("tool_call", { toolName: target, toolCallId: "x", input: {} });
+}
+
+/** pi's report that the state_commit call `id` landed, and Σ moving to the version it proved. */
+function commitLanded(h: ReturnType<typeof install>, id: string, version: number) {
+	h.call("tool_result", { toolName: "state_commit", toolCallId: id, isError: false, content: [] });
+	h.sigma.current = commitResult(version);
+}
+
+/** pi's report that the state_commit call `id` was refused: Σ does not move. */
+function commitRefused(h: ReturnType<typeof install>, id: string) {
+	h.call("tool_result", { toolName: "state_commit", toolCallId: id, isError: true, content: [] });
 }
 
 beforeEach(() => resetStateCommitCache());
@@ -178,6 +198,26 @@ describe("paperMessages", () => {
 		const held = conversation(2);
 		const out = paperMessages(sigma, 1, held, 1).messages;
 		for (const m of out.slice(1, -1)) expect(held.includes(m as Record<string, unknown>)).toBe(true);
+	});
+
+	test("a cycle carrying a refused action does not count as real, whatever else it carries", () => {
+		const held = [
+			...conversation(2),
+			callsMsg(["k", "state_commit"], ["b", "read"]),
+			toolRes("k", "commit named version 2 and the stored version is 3"),
+			toolRes("b", PAPER_COMMIT_STALE_REASON),
+		];
+		const out = paperMessages(sigma, 1, held, 1, new Set(["b"])).messages;
+		expect(out.map((m) => m.role)).toEqual([
+			"user",
+			"user",
+			"assistant",
+			"toolResult",
+			"assistant",
+			"toolResult",
+			"toolResult",
+			"user",
+		]);
 	});
 
 	test("a refusal streak keeps the last real cycle and the newest few refusals", () => {
@@ -369,9 +409,27 @@ describe("installPaperMode: commit enforcement", () => {
 	test("K: a state_commit message resets the count", () => {
 		const h = install({ requireCommit: "2" });
 		expect(toolCallOutcome(h, ["read"], "read")).toBeUndefined();
-		expect(toolCallOutcome(h, ["state_commit", "read"], "read")).toBeUndefined();
+		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
+		commitLanded(h, "k", 4);
 		expect(toolCallOutcome(h, ["read"], "read")).toBeUndefined();
 		expect(toolCallOutcome(h, ["read"], "read")).toMatchObject({ block: true });
+	});
+
+	test("K: a refused commit holds actions before the count is consulted", () => {
+		const h = install({ requireCommit: "5" });
+		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
+		commitRefused(h, "k");
+		expect(toolCallOutcome(h, ["read"], "read")).toMatchObject({ block: true, reason: PAPER_COMMIT_HELD_REASON });
+	});
+
+	test("K=1: a stale commit holds its own action", () => {
+		const h = install({ requireCommit: "1" });
+		h.call("message_end", { message: commitMsg(2, ["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toMatchObject({
+			block: true,
+			reason: PAPER_COMMIT_STALE_REASON,
+		});
 	});
 
 	test("K: allows a call alongside a state_commit even past K", () => {
@@ -383,22 +441,58 @@ describe("installPaperMode: commit enforcement", () => {
 	test("every: holds the action of a message whose state_commit names a version Σ has passed", () => {
 		const h = install({});
 		h.call("message_end", { message: commitMsg(2, ["r", "read"]) });
-		expect(h.call("tool_call", { toolName: "read" })).toEqual({ block: true, reason: PAPER_COMMIT_HELD_REASON });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toEqual({
+			block: true,
+			reason: PAPER_COMMIT_STALE_REASON,
+		});
+		commitRefused(h, "k");
 		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
-		expect(h.call("tool_call", { toolName: "read" })).toBeUndefined();
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toMatchObject({
+			block: true,
+			reason: PAPER_COMMIT_HELD_REASON,
+		});
+		commitLanded(h, "k", 4);
 		h.call("message_end", { message: commitMsg(4, ["r", "read"]) });
-		expect(h.call("tool_call", { toolName: "read" })).toBeUndefined();
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
 	});
 
-	test("every: holds every action after a state_commit pi refused, until one is proven", () => {
+	test("every: a commit that lands before the action is preflighted does not make it stale", () => {
 		const h = install({});
-		h.call("message_end", { message: callsMsg(["k", "state_commit"], ["r", "read"]) });
-		expect(h.call("tool_call", { toolName: "read" })).toBeUndefined();
-		h.call("tool_result", commitReport(true));
+		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "state_commit", toolCallId: "k", input: { version: 3 } })).toBeUndefined();
+		// Sequential execution: the commit runs and Σ moves before the action is preflighted.
+		commitLanded(h, "k", 4);
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r", input: {} })).toBeUndefined();
+	});
+
+	test("every: holds every action after a state_commit pi refused, until one lands", () => {
+		const h = install({});
+		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
+		commitRefused(h, "k");
 		h.call("message_end", { message: commitMsg(3, ["r2", "read"]) });
-		expect(h.call("tool_call", { toolName: "read2" })).toEqual({ block: true, reason: PAPER_COMMIT_HELD_REASON });
-		h.call("tool_result", commitReport(false));
-		expect(h.call("tool_call", { toolName: "read2" })).toBeUndefined();
+		expect(h.call("tool_call", { toolName: "read2", toolCallId: "r2" })).toEqual({
+			block: true,
+			reason: PAPER_COMMIT_HELD_REASON,
+		});
+		// The retry's own commit lands, and the action held behind it runs on the next message.
+		h.call("message_end", { message: callsMsg(["k2", "state_commit"]) });
+		commitLanded(h, "k2", 4);
+		h.call("message_end", { message: callsMsg(["r2", "read"]) });
+		expect(h.call("tool_call", { toolName: "read2", toolCallId: "r2" })).toBeUndefined();
+	});
+
+	test("every: a commit that never reports holds actions like a refused one", () => {
+		const h = install({});
+		// pi rejects a call before execution — missing arguments, say — and fires no tool_result.
+		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
+		h.call("message_end", { message: commitMsg(3, ["r2", "read"]) });
+		expect(h.call("tool_call", { toolName: "read2", toolCallId: "r2" })).toMatchObject({
+			block: true,
+			reason: PAPER_COMMIT_HELD_REASON,
+		});
+		commitLanded(h, "k", 4);
+		expect(h.call("tool_call", { toolName: "read2", toolCallId: "r2" })).toBeUndefined();
 	});
 
 	test("every: a state_commit report with no isError flag proves nothing", () => {
@@ -406,25 +500,42 @@ describe("installPaperMode: commit enforcement", () => {
 		h.call("message_end", { message: callsMsg(["k", "state_commit"]) });
 		h.call("tool_result", commitReport());
 		h.call("message_end", { message: callsMsg(["r", "read"]) });
-		expect(h.call("tool_call", { toolName: "read" })).toMatchObject({ block: true });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toMatchObject({ block: true });
 	});
 
-	test("every: a commit made alone proves one action, which the next message must commit again", () => {
+	test("every: a proven commit licenses one action, which the next message must commit again", () => {
 		const h = install({});
 		h.call("message_end", { message: callsMsg(["k", "state_commit"]) });
-		h.call("tool_result", commitReport(false));
-		expect(h.call("tool_call", { toolName: "read" })).toBeUndefined();
+		commitLanded(h, "k", 4);
 		h.call("message_end", { message: callsMsg(["r", "read"]) });
-		expect(h.call("tool_call", { toolName: "read" })).toMatchObject({ block: true });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
+		h.call("message_end", { message: callsMsg(["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toMatchObject({ block: true });
 	});
 
-	test("every: an action refused for want of a commit runs once a later commit is proven", () => {
+	test("every: an action refused for want of a commit runs once a later commit lands", () => {
 		const h = install({});
 		expect(toolCallOutcome(h, ["read"], "read")).toEqual({ block: true, reason: PAPER_COMMIT_REQUIRED_REASON });
 		h.call("message_end", { message: callsMsg(["k", "state_commit"]) });
-		h.call("tool_result", commitReport(false));
+		commitLanded(h, "k", 4);
 		h.call("message_end", { message: callsMsg(["r", "read"]) });
-		expect(h.call("tool_call", { toolName: "read" })).toBeUndefined();
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
+	});
+
+	test("every: a call another tool issued takes its parent's admission and spends no license", () => {
+		const h = install({});
+		h.call("message_end", { message: callsMsg(["k", "state_commit"]) });
+		commitLanded(h, "k", 4);
+		const nested = { toolName: "read", toolCallId: "n", parentToolCallId: "p" };
+		expect(h.call("tool_call", nested)).toBeUndefined();
+		expect(h.call("tool_call", nested)).toBeUndefined();
+		h.call("message_end", { message: callsMsg(["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
+	});
+
+	test("every: a nested call in a message with no commit is admitted with its parent", () => {
+		const h = install({});
+		expect(h.call("tool_call", { toolName: "bash", toolCallId: "n", parentToolCallId: "p" })).toBeUndefined();
 	});
 
 	test("resets the count at the start of a new prompt", () => {
@@ -447,62 +558,87 @@ function omittingCommits(seed: number): () => boolean {
 describe("installPaperMode: a model that omits state_commit", () => {
 	test("finishes every action, keeps the last real output visible, and refuses only commit-less ones", () => {
 		const h = install({});
-		const omits = omittingCommits(2199);
+		h.sigma.current = commitResult(3);
+		const omits = omittingCommits(7);
 		const held: Array<Record<string, unknown>> = [user("fix the bug")];
 		const tasks = 12;
+		let version = 3;
 		let lastOutput = "";
 		let completed = 0;
 		let refused = 0;
+		let refusedWithCommit = 0;
 		let omitted = 0;
-		// The model works one action at a time. After a refusal it commits on its own, then repeats
-		// the action in the message after that.
-		let mode: "work" | "commit" | "retry" = "work";
+		// The model works one action at a time. After a refusal it commits and repeats the action,
+		// alternating between one message carrying both and a commit alone followed by the action.
+		let mode: "work" | "together" | "commitAlone" | "retryAlone" = "work";
+		let split = false;
 
-		for (let step = 0; step < 200 && completed < tasks; step++) {
+		const land = (id: string, name: string, text: string) => {
+			held.push({ ...toolRes(id, text), toolName: name });
+			h.call("tool_result", { toolName: name, toolCallId: id, isError: false, content: [{ type: "text", text }] });
+			if (name === "state_commit") {
+				version += 1;
+				h.sigma.current = commitResult(version);
+			} else {
+				lastOutput = text;
+			}
+		};
+
+		for (let step = 0; completed < tasks && step < 200; step++) {
+			const carries = mode !== "work" || !omits();
 			const names: Array<[string, string]> =
-				mode === "commit"
+				mode === "commitAlone"
 					? [[`k${step}`, "state_commit"]]
-					: mode === "retry" || omits()
+					: mode === "retryAlone" || (mode === "work" && !carries)
 						? [[`a${step}`, "bash"]]
 						: [
 								[`k${step}`, "state_commit"],
 								[`a${step}`, "bash"],
 							];
+			if (mode === "work" && !carries) omitted++;
 			const message = callsMsg(...names);
 			h.call("message_end", { message });
 			held.push(message);
-			if (mode === "work" && names.length === 1) omitted++;
 
+			// Alternating delivery orders: pi preflights the whole batch before executing any of it,
+			// and in sequential mode each call runs before the next is preflighted.
+			const sequential = step % 2 === 1;
 			let blocked = false;
+			const late: Array<[string, string, string]> = [];
 			for (const [id, name] of names) {
-				const verdict = h.call("tool_call", { toolName: name, toolCallId: id, input: {} }) as
-					| { block: true; reason: string }
-					| undefined;
-				if (verdict === undefined) {
-					const text = name === "state_commit" ? `Σ v${step}` : `output ${step}`;
-					held.push({ ...toolRes(id, text), toolName: name });
-					h.call("tool_result", {
-						toolName: name,
-						toolCallId: id,
-						isError: false,
-						content: [{ type: "text", text }],
-					});
-					if (name !== "state_commit") lastOutput = text;
+				const verdict = h.call("tool_call", {
+					toolName: name,
+					toolCallId: id,
+					input: name === "state_commit" ? { version } : {},
+				}) as { block: true; reason: string } | undefined;
+				if (verdict !== undefined) {
+					expect(verdict.reason, `step ${step}`).toContain("state_commit");
+					blocked = true;
+					refused++;
+					if (names.some(([, n]) => n === "state_commit")) refusedWithCommit++;
+					held.push({ ...toolRes(id, verdict.reason), toolName: name, isError: true });
 					continue;
 				}
-				expect(verdict.reason, `step ${step}`).toContain("state_commit");
-				blocked = true;
-				refused++;
-				held.push({ ...toolRes(id, PAPER_COMMIT_REQUIRED_REASON), toolName: name, isError: true });
+				const text = name === "state_commit" ? `Σ is now version ${version + 1}` : `output ${step}`;
+				if (sequential) land(id, name, text);
+				else late.push([id, name, text]);
 			}
+			if (!sequential) for (const [id, name, text] of late) land(id, name, text);
 
 			if (blocked) {
-				if (mode === "work") mode = "commit";
-			} else if (mode === "work" || mode === "retry") {
+				if (mode === "work") {
+					split = !split;
+					mode = split ? "commitAlone" : "together";
+				} else if (mode === "together") {
+					mode = "work";
+				}
+			} else if (mode === "commitAlone") {
+				mode = "retryAlone";
+			} else if (mode !== "work") {
 				completed++;
 				mode = "work";
 			} else {
-				mode = "retry";
+				completed++;
 			}
 
 			// What the model sees on its next call.
@@ -515,6 +651,8 @@ describe("installPaperMode: a model that omits state_commit", () => {
 
 		expect(completed).toBe(tasks);
 		expect(omitted).toBeGreaterThan(0);
-		expect(refused).toBe(omitted);
+		expect(refused).toBeGreaterThan(0);
+		// Every refusal is an action that carried no state_commit of its own.
+		expect(refusedWithCommit).toBe(0);
 	});
 });

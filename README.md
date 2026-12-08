@@ -217,31 +217,39 @@ written relative to the working directory.
   `state_commit`, and call `state_commit` in the same message as each action.
   `replaceTranscript` is not used, so `pi` does not need it in this mode.
 
-  `PI_STATE_REQUIRE_COMMIT` sets how the contract is enforced. An action is gated on confirmed
-  commit success rather than on the presence of a `state_commit` call: pi preflights every call of
-  a message before executing any of them, so a commit's outcome is unknowable when its siblings
-  are gated. `tool_result` reports each `state_commit` back, and:
+  `PI_STATE_REQUIRE_COMMIT` sets how the contract is enforced. Σ must be proven current before an
+  action runs, and `tool_result` is the only proof: `isError` false proves a commit, and a report
+  that never arrives — a call pi rejects before execution — counts as refused.
 
-  - a `state_commit` pi reports as failed holds every later action until one succeeds;
-  - a message whose `state_commit` names a version below Σ holds its own action, since the store
-    only moves forward and that commit cannot land;
-  - a `state_commit` made alone proves one action, so an action blocked for want of a commit runs
-    when it is repeated.
+  - a `state_commit` pi refused holds every later action until one lands;
+  - a `state_commit` naming a version below Σ holds its own action, since the store only moves
+    forward and that commit cannot land. The comparison is against Σ as it stood when the message
+    ended, so a commit that lands before its sibling is preflighted does not turn that sibling
+    stale;
+  - one proven commit licenses one action, so an action blocked for want of a commit runs when it
+    is repeated after a commit lands.
 
-  A call that is not admitted is blocked with the reason `this action was refused: every action
-  needs a state_commit in the same message. Call state_commit with the version shown in Σ, then
-  repeat this action.` — or, when a commit pi refused or a version Σ has passed is what holds it,
-  `this action did not run: no state_commit success is confirmed. Commit at the version state_get
-  reports, then repeat this action.` Which calls are blocked:
+  **What the gate cannot hold is the sibling of the commit in the same message.** pi preflights the
+  whole batch before executing any of it, so that commit's outcome is unknown when the gate runs;
+  the sibling is admitted on the message carrying the commit, and a commit refused for any reason
+  does not retract it. What follows the refused commit is held.
 
-  - `every`: every call from a message that is not admitted;
+  A call another tool issued (codemode and others) takes its parent's admission and spends no
+  license. `state_get` is never blocked, and a message containing only `state_get` calls does not
+  count toward K.
+
+  The reasons name the hold: `this action was refused: every action needs a state_commit in the
+  same message. Call state_commit with the version shown in Σ, then repeat this action.`,
+  `this action did not run: the last state_commit was refused. Commit at the version state_get
+  reports, then repeat this action.`, or `this action did not run: its state_commit names a version
+  Σ has passed. Commit at the version state_get reports, then repeat this action.` Which calls are
+  blocked:
+
+  - `every`: every call that holds;
   - `off`: never blocked;
-  - K: blocked once K consecutive tool-call messages have had no `state_commit` (the
-    count includes the current message and resets on a message with a commit or a new
-    prompt; `1` is equivalent to `every`).
-
-  `state_get` calls are never blocked, and a message containing only `state_get` calls
-  does not count toward K.
+  - K: the holds above still apply; K only decides how many consecutive commit-less messages are
+    tolerated (the count includes the current message and resets on a message with a commit or a
+    new prompt; `1` is equivalent to `every`).
 
   Run it: `pi -e dist/entrypoint/index.js`. For boundary mode:
   `PI_STATE_MODE=boundary pi -e dist/entrypoint/index.js`.

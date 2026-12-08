@@ -17,8 +17,11 @@ export const PAPER_CONTRACT = "You are an execution agent working from a persist
     "Call state_commit in the same message as each action (every other tool call except state_get).";
 export const PAPER_COMMIT_REQUIRED_REASON = "this action was refused: every action needs a state_commit in the same message. " +
     "Call state_commit with the version shown in Σ, then repeat this action.";
-/** A state_commit pi refused, or one naming a version Σ has passed, holds the action with this. */
-export const PAPER_COMMIT_HELD_REASON = "this action did not run: no state_commit success is confirmed. " +
+/** A state_commit pi refused holds the action until one succeeds. */
+export const PAPER_COMMIT_HELD_REASON = "this action did not run: the last state_commit was refused. " +
+    "Commit at the version state_get reports, then repeat this action.";
+/** The message's own state_commit names a version Σ had already passed, so it cannot land. */
+export const PAPER_COMMIT_STALE_REASON = "this action did not run: its state_commit names a version Σ has passed. " +
     "Commit at the version state_get reports, then repeat this action.";
 /** Restated after the projected window, where a long tail of tool output buries the system prompt. */
 export const PAPER_COMMIT_REMINDER = "Call state_commit in the same message as every action (state_get excepted); anything else is discarded.";
@@ -64,16 +67,19 @@ export function paperSetting(options) {
 }
 const EMPTY_SIGMA = { toolCallId: "", text: "", version: 0, versionText: "0", doc: "{}" };
 const NO_REFUSALS = new Set();
-/** True when every tool result of a complete cycle answers a call named in `refused`. */
+/**
+ * True when a tool result of a complete cycle answers a call named in `refused`. A cycle carrying a
+ * refused action produced no output of the agent's own, whatever else it carries.
+ */
 function refusedCycle(messages, cycle, refused) {
     for (let i = cycle.start; i <= cycle.end; i++) {
         const message = messages[i];
         if (message.role !== "toolResult")
             continue;
-        if (typeof message.toolCallId !== "string" || !refused.has(message.toolCallId))
-            return false;
+        if (typeof message.toolCallId === "string" && refused.has(message.toolCallId))
+            return true;
     }
-    return true;
+    return false;
 }
 /**
  * The held messages and the depth that produce the trailing window: the last `cycles` cycles that
@@ -166,11 +172,12 @@ function committedVersion(message) {
  * the tool calls of each finalized assistant message (`message_end`) and by what pi reports for
  * each `state_commit` (`tool_result`).
  *
- * An action is gated on confirmed commit success rather than on the presence of a `state_commit`
- * call. pi preflights every call of a message before executing any of them, so the outcome of the
- * commit in the same message is unknowable at `tool_call` time; the gate holds back what it can:
- * the actions after a commit pi refused, and the sibling of a commit naming a version Σ has
- * passed.
+ * The gate holds an action when Σ is not proven current: a commit pi refused, or one that never
+ * reported, holds every later action until a commit succeeds; a commit naming a version Σ had
+ * already passed holds its own action, since the store only moves forward and that commit cannot
+ * land. What it cannot hold is the sibling of the commit in the same message: pi preflights the
+ * whole batch before executing any of it, so that commit's outcome is unknown at `tool_call` time.
+ * A call another tool issued (codemode) takes its parent's admission.
  */
 export function installPaperMode(pi, config, deps = {}) {
     const log = deps.log ?? ((message) => console.error(message));
@@ -184,14 +191,17 @@ export function installPaperMode(pi, config, deps = {}) {
     // Consecutive tool-call messages without a state_commit, and whether the latest one had one.
     let commitless = 0;
     let latestHasCommit = true;
-    // Whether the latest message carried nothing but state_commit calls.
-    let commitOnly = false;
-    // The version the latest message commits at, when it names one.
+    // The version the latest message's state_commit names, and Σ's version when that message ended.
+    // The snapshot, not Σ as it stands now: sequential execution can land the message's own commit
+    // before the action's preflight runs.
     let commitVersion = null;
-    // Whether pi proved the newest state_commit. A refusal holds actions until a commit succeeds.
+    let committedAt = null;
+    // Whether a state_commit is in flight, and the outcome of the newest attempt. A refused attempt
+    // holds actions until a commit succeeds.
+    let commitPending = false;
     let commitFailed = false;
-    // A proven commit-alone success no action has spent yet.
-    let commitProved = false;
+    // A proven commit success no admitted action has spent yet.
+    let commitUnspent = false;
     // Calls this handler refused, by id. Their cycles carry no output of the agent's own, so the
     // projection reads them as not counting toward N (see paperMessages).
     const refused = new Set();
@@ -215,8 +225,9 @@ export function installPaperMode(pi, config, deps = {}) {
         const e = event;
         if (!isStateCommitToolName(e.toolName))
             return undefined;
+        commitPending = false;
         commitFailed = e.isError !== false;
-        commitProved = !commitFailed && commitOnly;
+        commitUnspent = !commitFailed;
         return undefined;
     });
     pi.on("message_end", (event) => {
@@ -224,9 +235,16 @@ export function installPaperMode(pi, config, deps = {}) {
         const names = toolCallNames(message);
         if (names === null || names.every(isStateGetToolName))
             return undefined;
+        // pi runs a message's tools before the next message, so a commit still in flight here never
+        // reported: a call pi rejects before execution fires no tool_result. Treat it as refused.
+        if (commitPending)
+            commitFailed = true;
         latestHasCommit = names.some(isStateCommitToolName);
-        commitOnly = names.every(isStateCommitToolName);
+        commitPending = latestHasCommit;
         commitVersion = latestHasCommit ? committedVersion(message) : null;
+        committedAt = latestHasCommit ? knownVersion() : null;
+        if (latestHasCommit)
+            commitUnspent = false;
         commitless = latestHasCommit ? 0 : commitless + 1;
         return undefined;
     });
@@ -234,23 +252,26 @@ export function installPaperMode(pi, config, deps = {}) {
         const e = event;
         if (isStateCommitToolName(e.toolName) || isStateGetToolName(e.toolName))
             return undefined;
-        if (requireCommit !== "every" && commitless < requireCommit)
+        if (typeof e.parentToolCallId === "string" && e.parentToolCallId !== "")
             return undefined;
-        // A commit naming a version Σ has passed cannot land, and a commit pi refused leaves the state
-        // unproven: until a commit succeeds, actions wait. A commit made alone proves one action, so
-        // an action refused for want of a commit runs when it is repeated.
-        const known = knownVersion();
-        const stale = commitVersion !== null && known !== null && commitVersion < known;
-        if (!commitFailed && !stale && (commitProved || latestHasCommit)) {
-            commitProved = false;
-            return undefined;
-        }
-        if (typeof e.toolCallId === "string" && e.toolCallId !== "")
-            refused.add(e.toolCallId);
-        return {
-            block: true,
-            reason: commitFailed || latestHasCommit ? PAPER_COMMIT_HELD_REASON : PAPER_COMMIT_REQUIRED_REASON,
+        const block = (reason) => {
+            if (typeof e.toolCallId === "string" && e.toolCallId !== "")
+                refused.add(e.toolCallId);
+            return { block: true, reason };
         };
+        // Both holds run before the K tolerance: K relaxes how often a commit is due, never what a
+        // commit that cannot land, or one that was refused, means for the action behind it.
+        if (commitVersion !== null && committedAt !== null && commitVersion < committedAt) {
+            return block(PAPER_COMMIT_STALE_REASON);
+        }
+        if (commitFailed)
+            return block(PAPER_COMMIT_HELD_REASON);
+        const tolerance = requireCommit !== "every" && commitless < requireCommit;
+        if (!tolerance && !commitUnspent && !latestHasCommit)
+            return block(PAPER_COMMIT_REQUIRED_REASON);
+        // The action spends the proven commit that licensed it, so one commit licenses one action.
+        commitUnspent = false;
+        return undefined;
     });
 }
 //# sourceMappingURL=paper.js.map

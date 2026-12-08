@@ -24,8 +24,10 @@ export interface PaperOptions {
 }
 export declare const PAPER_CONTRACT: string;
 export declare const PAPER_COMMIT_REQUIRED_REASON: string;
-/** A state_commit pi refused, or one naming a version Σ has passed, holds the action with this. */
+/** A state_commit pi refused holds the action until one succeeds. */
 export declare const PAPER_COMMIT_HELD_REASON: string;
+/** The message's own state_commit names a version Σ had already passed, so it cannot land. */
+export declare const PAPER_COMMIT_STALE_REASON: string;
 /** Restated after the projected window, where a long tail of tool output buries the system prompt. */
 export declare const PAPER_COMMIT_REMINDER = "Call state_commit in the same message as every action (state_get excepted); anything else is discarded.";
 /** `paper` for unset, empty or `paper`, `boundary` for `boundary`, otherwise the refusal. */
@@ -58,11 +60,12 @@ export interface PaperDeps extends Pick<BoundaryDeps, "sigma" | "now" | "log"> {
  * the tool calls of each finalized assistant message (`message_end`) and by what pi reports for
  * each `state_commit` (`tool_result`).
  *
- * An action is gated on confirmed commit success rather than on the presence of a `state_commit`
- * call. pi preflights every call of a message before executing any of them, so the outcome of the
- * commit in the same message is unknowable at `tool_call` time; the gate holds back what it can:
- * the actions after a commit pi refused, and the sibling of a commit naming a version Σ has
- * passed.
+ * The gate holds an action when Σ is not proven current: a commit pi refused, or one that never
+ * reported, holds every later action until a commit succeeds; a commit naming a version Σ had
+ * already passed holds its own action, since the store only moves forward and that commit cannot
+ * land. What it cannot hold is the sibling of the commit in the same message: pi preflights the
+ * whole batch before executing any of it, so that commit's outcome is unknown at `tool_call` time.
+ * A call another tool issued (codemode) takes its parent's admission.
  */
 export declare function installPaperMode(pi: BoundaryAPI, config: PaperConfig, deps?: PaperDeps): void;
 export {};
