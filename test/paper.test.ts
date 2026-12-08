@@ -5,9 +5,9 @@ import { beforeEach, describe, expect, test } from "vitest";
 import {
 	installPaperMode,
 	PAPER_COMMIT_HELD_REASON,
+	PAPER_COMMIT_MISMATCH_REASON,
 	PAPER_COMMIT_REMINDER,
 	PAPER_COMMIT_REQUIRED_REASON,
-	PAPER_COMMIT_STALE_REASON,
 	PAPER_CONTRACT,
 	paperMessages,
 	paperSetting,
@@ -200,12 +200,12 @@ describe("paperMessages", () => {
 		for (const m of out.slice(1, -1)) expect(held.includes(m as Record<string, unknown>)).toBe(true);
 	});
 
-	test("a cycle carrying a refused action does not count as real, whatever else it carries", () => {
+	test("a cycle whose every action was refused does not count as real", () => {
 		const held = [
 			...conversation(2),
 			callsMsg(["k", "state_commit"], ["b", "read"]),
-			toolRes("k", "commit named version 2 and the stored version is 3"),
-			toolRes("b", PAPER_COMMIT_STALE_REASON),
+			{ ...toolRes("k", "commit named version 2 and the stored version is 3"), toolName: "state_commit" },
+			toolRes("b", PAPER_COMMIT_MISMATCH_REASON),
 		];
 		const out = paperMessages(sigma, 1, held, 1, new Set(["b"])).messages;
 		expect(out.map((m) => m.role)).toEqual([
@@ -218,6 +218,28 @@ describe("paperMessages", () => {
 			"toolResult",
 			"user",
 		]);
+	});
+
+	test("a cycle whose action ran stays real at N=1 and at N=4", () => {
+		const held: Array<Record<string, unknown>> = [user("go")];
+		for (const id of ["c0", "c1", "c2", "c3"]) held.push(callsMsg([id, "read"]), toolRes(id, `${id} output`));
+		held.push(
+			callsMsg(["a", "bash"], ["b", "read"]),
+			toolRes("a", "a output"),
+			toolRes("b", PAPER_COMMIT_REQUIRED_REASON),
+		);
+		const shown = (messages: ReadonlyArray<{ content?: unknown }>) =>
+			messages.map((m) => JSON.stringify(m.content)).join("\n");
+
+		const at4 = paperMessages(sigma, 4, held, 1, new Set(["b"])).messages;
+		expect(shown(at4)).toContain("c3 output");
+		expect(shown(at4)).toContain("a output");
+		expect(shown(at4)).not.toContain("c0 output");
+
+		const at1 = paperMessages(sigma, 1, held, 1, new Set(["b"])).messages;
+		expect(at1.map((m) => m.role)).toEqual(["user", "user", "assistant", "toolResult", "toolResult", "user"]);
+		expect(shown(at1)).toContain("a output");
+		expect(shown(at1)).not.toContain("c3 output");
 	});
 
 	test("a refusal streak keeps the last real cycle and the newest few refusals", () => {
@@ -428,7 +450,7 @@ describe("installPaperMode: commit enforcement", () => {
 		h.call("message_end", { message: commitMsg(2, ["r", "read"]) });
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toMatchObject({
 			block: true,
-			reason: PAPER_COMMIT_STALE_REASON,
+			reason: PAPER_COMMIT_MISMATCH_REASON,
 		});
 	});
 
@@ -443,7 +465,7 @@ describe("installPaperMode: commit enforcement", () => {
 		h.call("message_end", { message: commitMsg(2, ["r", "read"]) });
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toEqual({
 			block: true,
-			reason: PAPER_COMMIT_STALE_REASON,
+			reason: PAPER_COMMIT_MISMATCH_REASON,
 		});
 		commitRefused(h, "k");
 		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
@@ -480,6 +502,50 @@ describe("installPaperMode: commit enforcement", () => {
 		commitLanded(h, "k2", 4);
 		h.call("message_end", { message: callsMsg(["r2", "read"]) });
 		expect(h.call("tool_call", { toolName: "read2", toolCallId: "r2" })).toBeUndefined();
+	});
+
+	test("every: a commit licenses the action beside it and not the one after (parallel order)", () => {
+		const h = install({});
+		h.call("message_end", { message: commitMsg(3, ["a", "read"]) });
+		expect(h.call("tool_call", { toolName: "state_commit", toolCallId: "k", input: { version: 3 } })).toBeUndefined();
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "a", input: {} })).toBeUndefined();
+		commitLanded(h, "k", 4);
+		h.call("message_end", { message: callsMsg(["b", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "b", input: {} })).toEqual({
+			block: true,
+			reason: PAPER_COMMIT_REQUIRED_REASON,
+		});
+	});
+
+	test("every: a commit whose result never arrives holds actions beside one that landed", () => {
+		const h = install({});
+		// Sequential order: the first commit lands, the second is rejected before execution and
+		// fires no tool_result at all.
+		h.call("message_end", {
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "toolCall", id: "k1", name: "state_commit", arguments: { version: 3 } },
+					{ type: "toolCall", id: "k2", name: "state_commit", arguments: {} },
+				],
+				timestamp: 1,
+			},
+		});
+		commitLanded(h, "k1", 4);
+		h.call("message_end", { message: callsMsg(["b", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "b", input: {} })).toEqual({
+			block: true,
+			reason: PAPER_COMMIT_HELD_REASON,
+		});
+	});
+
+	test("every: a commit naming a version above Σ holds its own action", () => {
+		const h = install({});
+		h.call("message_end", { message: commitMsg(5, ["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r", input: {} })).toMatchObject({
+			block: true,
+			reason: PAPER_COMMIT_MISMATCH_REASON,
+		});
 	});
 
 	test("every: a commit that never reports holds actions like a refused one", () => {
@@ -651,7 +717,7 @@ describe("installPaperMode: a model that omits state_commit", () => {
 
 		expect(completed).toBe(tasks);
 		expect(omitted).toBeGreaterThan(0);
-		expect(refused).toBeGreaterThan(0);
+		expect(refused).toBe(omitted);
 		// Every refusal is an action that carried no state_commit of its own.
 		expect(refusedWithCommit).toBe(0);
 	});

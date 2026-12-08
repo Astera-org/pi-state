@@ -210,29 +210,32 @@ written relative to the working directory.
   message, last N complete tool cycles, the commit reminder]`, whether or not a commit happened
   this turn. No Σ yet shows `{}` at version 0. `N=0` keeps Σ and the user message only. A
   trailing window that cannot be paired falls back to Σ and the user message. A cycle whose
-  results all answer calls this extension blocked does not count toward N, and at most four
-  refused cycles are kept, so a refusal neither evicts the last real output nor grows the
-  window. The system prompt gets a contract appended
-  (`before_agent_start`): earlier turns are not shown, persist everything needed with
+  action was refused does not count toward N, and at most four refused cycles are kept, so a
+  refusal neither evicts the last real output nor grows the window. A cycle whose action ran is
+  real even beside a refused sibling; `state_commit` and `state_get` results are not actions.
+  The system prompt gets a contract appended (`before_agent_start`): earlier turns are not shown,
+  persist everything needed with
   `state_commit`, and call `state_commit` in the same message as each action.
   `replaceTranscript` is not used, so `pi` does not need it in this mode.
 
-  `PI_STATE_REQUIRE_COMMIT` sets how the contract is enforced. Σ must be proven current before an
-  action runs, and `tool_result` is the only proof: `isError` false proves a commit, and a report
-  that never arrives — a call pi rejects before execution — counts as refused.
+  `PI_STATE_REQUIRE_COMMIT` sets how the contract is enforced. `tool_result` is the only proof of a
+  commit: `isError` false proves it, and a report that never arrives — pi rejects a call before
+  execution and fires nothing — counts as refused. An action is admitted on one of these, or on the
+  message carrying its own `state_commit`:
 
   - a `state_commit` pi refused holds every later action until one lands;
-  - a `state_commit` naming a version below Σ holds its own action, since the store only moves
-    forward and that commit cannot land. The comparison is against Σ as it stood when the message
-    ended, so a commit that lands before its sibling is preflighted does not turn that sibling
-    stale;
-  - one proven commit licenses one action, so an action blocked for want of a commit runs when it
-    is repeated after a commit lands.
+  - a `state_commit` naming a version other than Σ's holds its own action, since the store's
+    compare-and-set wants the version it holds and the commit cannot land either way. The version is
+    compared against Σ as it stood when the message ended, so a commit that lands before its
+    sibling is preflighted does not turn that sibling stale;
+  - a commit licenses one action: the one beside it, or — made alone — the action that follows, so
+    an action blocked for want of a commit runs when it is repeated after a commit lands.
 
-  **What the gate cannot hold is the sibling of the commit in the same message.** pi preflights the
-  whole batch before executing any of it, so that commit's outcome is unknown when the gate runs;
-  the sibling is admitted on the message carrying the commit, and a commit refused for any reason
-  does not retract it. What follows the refused commit is held.
+  **In parallel execution the sibling of a message's own commit cannot be held.** pi preflights the
+  whole batch before executing any of it, so that commit's outcome is unknown when the gate runs,
+  and a commit refused for any reason does not retract the action beside it. Sequential execution
+  preflights each call only after the one before it has run, so there the sibling is held too. What
+  follows a refused commit is held either way.
 
   A call another tool issued (codemode and others) takes its parent's admission and spends no
   license. `state_get` is never blocked, and a message containing only `state_get` calls does not
@@ -242,8 +245,8 @@ written relative to the working directory.
   same message. Call state_commit with the version shown in Σ, then repeat this action.`,
   `this action did not run: the last state_commit was refused. Commit at the version state_get
   reports, then repeat this action.`, or `this action did not run: its state_commit names a version
-  Σ has passed. Commit at the version state_get reports, then repeat this action.` Which calls are
-  blocked:
+  Σ does not show. Commit at the version state_get reports, then repeat this action.` Which calls
+  are blocked:
 
   - `every`: every call that holds;
   - `off`: never blocked;
