@@ -196,7 +196,7 @@ written relative to the working directory.
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `PI_STATE_LOOP` | the state loop's on/off switch. Kill-switch semantics: unset or a recognized affirmative (`1`/`true`/`yes`/`on`) leaves it **on**; a recognized negative (`0`/`false`/`no`/`off`) turns it off; anything else is unrecognized and also refuses (fail closed) | **on** |
-| `PI_STATE_WINDOW_CYCLES` | N, the number of trailing tool cycles kept alongside Σ (0–20) | `1`; `4` in `boundary` mode |
+| `PI_STATE_WINDOW_CYCLES` | N, the number of trailing tool cycles kept alongside Σ (0–20) | `4` |
 | `PI_CODING_AGENT_DIR` | pi's agent directory; the per-project schema and per-session state files above live in its `pi-state/` subdirectory | `~/.pi/agent` |
 | `PI_STATE_MODE` | `paper` or `boundary` (see "Modes" below). Any other value refuses installation (logged; tools stay registered) | `paper` |
 | `PI_STATE_REQUIRE_COMMIT` | `paper` mode only: `every`, `off`, or a positive integer K (see "Modes"). Any other value refuses installation | `every` |
@@ -207,16 +207,16 @@ written relative to the working directory.
 - `boundary` (opt-in): after a turn that accepted a `state_commit`, replaces the
   transcript with `[Σ, newest user message, last N cycles]` via `replaceTranscript`.
 - `paper` (default): on every model call, the `context` event returns `[Σ message, newest user
-  message, last N complete tool cycles]`, whether or not a commit happened this turn. No
-  Σ yet shows `{}` at version 0. `N=0` keeps Σ and the user message only. A trailing
-  window that cannot be paired falls back to Σ and the user message. The system prompt
-  gets a contract appended (`before_agent_start`): earlier turns are not shown, persist
-  everything needed with `state_commit`, and call `state_commit` in the same message as
-  each action. `replaceTranscript` is not used, so `pi` does not need it in this mode.
+  message, last N complete tool cycles, the commit reminder]`, whether or not a commit happened
+  this turn. No Σ yet shows `{}` at version 0. `N=0` keeps Σ and the user message only. A
+  trailing window that cannot be paired falls back to Σ and the user message. A cycle whose
+  results all answer calls this extension blocked does not count toward N, so a refusal keeps
+  the last real output in the window. The system prompt gets a contract appended
+  (`before_agent_start`): earlier turns are not shown, persist everything needed with
+  `state_commit`, and call `state_commit` in the same message as each action.
+  `replaceTranscript` is not used, so `pi` does not need it in this mode.
 
-  `PI_STATE_REQUIRE_COMMIT` sets how the contract is enforced. A non-`state_commit` tool
-  call from an assistant message with no `state_commit` call is blocked with the reason
-  `include a state_commit call in the same message as this action`:
+  `PI_STATE_REQUIRE_COMMIT` sets how the contract is enforced. A non-`state_commit` tool call from an assistant message with no `state_commit` call is blocked with the reason `this action was refused: every action needs a state_commit in the same message. Call state_commit with the version shown in Σ, then repeat this action.`:
   - `every`: every such message is blocked;
   - `off`: never blocked;
   - K: blocked once K consecutive tool-call messages have had no `state_commit` (the

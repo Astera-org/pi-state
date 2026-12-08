@@ -1,8 +1,8 @@
 /**
  * Paper mode: the prompt is rebuilt on every model call as [Σ, newest user turn, last N
- * complete tool cycles], and every action must arrive with a `state_commit`; `state_get` is exempt. Nothing
- * here calls `replaceTranscript`; pi's transcript is left as is and only the per-call
- * context is projected.
+ * complete tool cycles, the commit reminder], and every action must arrive with a `state_commit`;
+ * `state_get` is exempt. Nothing here calls `replaceTranscript`; pi's transcript is left as is
+ * and only the per-call context is projected.
  *
  * Paper terms: P is the system prompt (PAPER_CONTRACT appended), Σ_t is the Σ message,
  * O_t is the trailing cycles.
@@ -23,7 +23,9 @@ export interface PaperOptions {
     requireCommit?: string;
 }
 export declare const PAPER_CONTRACT: string;
-export declare const PAPER_COMMIT_REQUIRED_REASON = "include a state_commit call in the same message as this action";
+export declare const PAPER_COMMIT_REQUIRED_REASON: string;
+/** Restated after the projected window, where a long tail of tool output buries the system prompt. */
+export declare const PAPER_COMMIT_REMINDER = "Call state_commit in the same message as every action (state_get excepted); anything else is discarded.";
 /** `paper` for unset, empty or `paper`, `boundary` for `boundary`, otherwise the refusal. */
 export declare function stateModeSetting(raw: string | undefined): StateMode | StateWindowOff;
 /** Paper configuration, or the condition that refused it. The kill switch and cycle parsing are the boundary mode's. */
@@ -32,13 +34,17 @@ export declare function paperSetting(options: PaperOptions): PaperConfig | State
 interface PiMessage {
     role?: unknown;
     content?: unknown;
+    /** `ToolResultMessage.toolCallId` — the call this result answers. */
+    toolCallId?: unknown;
+    /** Set on the reminder the projection appends. */
+    timestamp?: unknown;
 }
 /**
- * [Σ, newest user turn, last N complete cycles]. Σ is `{}` at version 0 before any commit.
- * When the trailing window is dropped (N=0, or it cannot be paired), the newest user
- * turn still follows Σ.
+ * [Σ, newest user turn, last N complete cycles, the commit reminder]. Σ is `{}` at version 0
+ * before any commit. `refused` names the tool calls pi refused; see `windowDepth`. When the
+ * trailing window is dropped (N=0, or it cannot be paired), the newest user turn still follows Σ.
  */
-export declare function paperMessages(sigma: Sigma | null, cycles: number, messages: readonly PiMessage[], timestamp: number): {
+export declare function paperMessages(sigma: Sigma | null, cycles: number, messages: readonly PiMessage[], timestamp: number, refused?: ReadonlySet<string>): {
     messages: PiMessage[];
     narrowed?: string;
 };

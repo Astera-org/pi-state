@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import {
 	installPaperMode,
+	PAPER_COMMIT_REMINDER,
 	PAPER_COMMIT_REQUIRED_REASON,
 	PAPER_CONTRACT,
 	paperMessages,
@@ -18,11 +19,11 @@ const callsMsg = (...calls: Array<[id: string, name: string]>) => ({
 	content: calls.map(([id, name]) => ({ type: "toolCall", id, name, arguments: {} })),
 	timestamp: 1,
 });
-const toolRes = (id: string) => ({
+const toolRes = (id: string, text = "") => ({
 	role: "toolResult",
 	toolCallId: id,
 	toolName: "read",
-	content: [] as unknown[],
+	content: text === "" ? ([] as unknown[]) : [{ type: "text", text }],
 	isError: false,
 	timestamp: 1,
 });
@@ -83,9 +84,9 @@ describe("stateModeSetting", () => {
 });
 
 describe("paperSetting", () => {
-	test("defaults to one trailing cycle and per-message commit enforcement", () => {
-		expect(paperSetting({})).toEqual({ cycles: 1, requireCommit: "every" });
-		expect(paperSetting({ cycles: "", requireCommit: "" })).toEqual({ cycles: 1, requireCommit: "every" });
+	test("defaults to four trailing cycles and per-message commit enforcement", () => {
+		expect(paperSetting({})).toEqual({ cycles: 4, requireCommit: "every" });
+		expect(paperSetting({ cycles: "", requireCommit: "" })).toEqual({ cycles: 4, requireCommit: "every" });
 	});
 
 	test("accepts zero cycles, explicit cycles, every, off and positive integers", () => {
@@ -109,16 +110,26 @@ describe("paperSetting", () => {
 });
 
 describe("paperMessages", () => {
-	test("returns Σ, the newest user turn and the last N complete cycles", () => {
+	test("returns Σ, the newest user turn, the last N complete cycles, and the reminder", () => {
 		const out = paperMessages(sigma, 2, conversation(4), 1).messages;
-		expect(out.map((m) => m.role)).toEqual(["user", "user", "assistant", "toolResult", "assistant", "toolResult"]);
+		expect(out.map((m) => m.role)).toEqual([
+			"user",
+			"user",
+			"assistant",
+			"toolResult",
+			"assistant",
+			"toolResult",
+			"user",
+		]);
+		expect(out.at(-1)).toMatchObject({ content: PAPER_COMMIT_REMINDER });
 		expect((out[0]!.content as string).startsWith(stateWindowPreamble("3"))).toBe(true);
 	});
 
-	test("with N=0 returns Σ and the newest user turn only", () => {
+	test("with N=0 returns Σ, the newest user turn and the reminder", () => {
 		const out = paperMessages(sigma, 0, conversation(3), 1).messages;
-		expect(out.map((m) => m.role)).toEqual(["user", "user"]);
+		expect(out.length).toBe(3);
 		expect(out[1]).toMatchObject({ content: "go" });
+		expect(out[2]).toMatchObject({ content: PAPER_COMMIT_REMINDER });
 	});
 
 	test("returns `{}` at version 0 when no state was committed", () => {
@@ -136,19 +147,69 @@ describe("paperMessages", () => {
 	test("falls back to Σ and the newest user turn, with the reason, when the tail cannot be paired", () => {
 		const held = [user("go"), callsMsg(["a", "read"]), toolRes("a"), callsMsg(["b", "read"])];
 		const out = paperMessages(sigma, 2, held, 1);
-		expect(out.messages.map((m) => m.role)).toEqual(["user", "user"]);
+		expect(out.messages.length).toBe(3);
 		expect(out.messages[1]).toBe(held[0]);
+		expect(out.messages[2]).toMatchObject({ content: PAPER_COMMIT_REMINDER });
 		expect(out.narrowed).toMatch(/no matching tool result/);
 	});
 
-	test("returns Σ alone when there is no user turn and no cycles", () => {
-		expect(paperMessages(sigma, 1, [], 1).messages.length).toBe(1);
+	test("returns Σ and the reminder when there is no user turn and no cycles", () => {
+		expect(paperMessages(sigma, 1, [], 1).messages.length).toBe(2);
 	});
 
 	test("passes retained messages through by reference", () => {
 		const held = conversation(2);
 		const out = paperMessages(sigma, 1, held, 1).messages;
-		for (const m of out.slice(1)) expect(held.includes(m as Record<string, unknown>)).toBe(true);
+		for (const m of out.slice(1, -1)) expect(held.includes(m as Record<string, unknown>)).toBe(true);
+	});
+
+	test("keeps the last real cycle when the newest cycle was refused", () => {
+		const held = [...conversation(2), callsMsg(["b", "read"]), toolRes("b", PAPER_COMMIT_REQUIRED_REASON)];
+		// Counting the refused cycle, it is the whole window.
+		expect(paperMessages(sigma, 1, held, 1).messages.map((m) => m.role)).toEqual([
+			"user",
+			"user",
+			"assistant",
+			"toolResult",
+			"user",
+		]);
+
+		const out = paperMessages(sigma, 1, held, 1, new Set(["b"])).messages;
+		expect(out.map((m) => m.role)).toEqual([
+			"user",
+			"user",
+			"assistant",
+			"toolResult",
+			"assistant",
+			"toolResult",
+			"user",
+		]);
+	});
+
+	test("keeps N cycles when every cycle of the tail was refused", () => {
+		const held: Array<Record<string, unknown>> = [user("go")];
+		const refused = new Set<string>();
+		for (let i = 0; i < 6; i++) {
+			held.push(callsMsg([`r${i}`, "read"]), toolRes(`r${i}`, PAPER_COMMIT_REQUIRED_REASON));
+			refused.add(`r${i}`);
+		}
+		const out = paperMessages(sigma, 2, held, 1, refused).messages;
+		expect(out.filter((m) => m.role === "assistant").length).toBe(2);
+	});
+
+	test("a refused cycle before the newest user turn stays out of the window", () => {
+		const held = [
+			user("first"),
+			callsMsg(["a", "read"]),
+			toolRes("a", "older"),
+			user("second"),
+			callsMsg(["b", "read"]),
+			toolRes("b", "newer"),
+		];
+		const out = paperMessages(sigma, 1, held, 1, new Set(["a", "b"])).messages;
+		const shown = out.map((m) => JSON.stringify(m.content)).join("\n");
+		expect(shown).toContain("newer");
+		expect(shown).not.toContain("older");
 	});
 });
 
@@ -156,7 +217,7 @@ describe("installPaperMode: context", () => {
 	test("projects on every call, with and without a commit in the current turn", () => {
 		const h = install({ cycles: "1" });
 		const withoutCommit = conversation(3);
-		expect(h.roles(h.context(withoutCommit))).toEqual(["user", "user", "assistant", "toolResult"]);
+		expect(h.roles(h.context(withoutCommit))).toEqual(["user", "user", "assistant", "toolResult", "user"]);
 
 		const withCommit = [
 			...conversation(2),
@@ -165,13 +226,13 @@ describe("installPaperMode: context", () => {
 			toolRes("r"),
 		];
 		const out = h.context(withCommit);
-		expect(h.roles(out)).toEqual(["user", "user", "assistant", "toolResult", "toolResult"]);
-		expect(out.at(-1)).toBe(withCommit.at(-1));
+		expect(h.roles(out)).toEqual(["user", "user", "assistant", "toolResult", "toolResult", "user"]);
+		expect(out.at(-2)).toBe(withCommit.at(-1));
 	});
 
-	test("keeps only Σ and the user turn at N=0", () => {
+	test("keeps only Σ, the user turn and the reminder at N=0", () => {
 		const h = install({ cycles: "0" });
-		expect(h.roles(h.context(conversation(3)))).toEqual(["user", "user"]);
+		expect(h.roles(h.context(conversation(3)))).toEqual(["user", "user", "user"]);
 	});
 
 	test("shows `{}` at version 0 before any commit", () => {
@@ -183,7 +244,7 @@ describe("installPaperMode: context", () => {
 	test("falls back to Σ and the user turn on an unpairable tail and logs the reason", () => {
 		const h = install({ cycles: "2" });
 		const out = h.context([user("go"), callsMsg(["a", "read"])]);
-		expect(h.roles(out)).toEqual(["user", "user"]);
+		expect(out.length).toBe(3);
 		expect(h.logs.length).toBe(1);
 	});
 
@@ -205,7 +266,10 @@ describe("installPaperMode: commit enforcement", () => {
 	test("every: blocks a lone non-commit call with the reason", () => {
 		const h = install({ requireCommit: "every" });
 		expect(toolCallOutcome(h, ["read"], "read")).toEqual({ block: true, reason: PAPER_COMMIT_REQUIRED_REASON });
-		expect(PAPER_COMMIT_REQUIRED_REASON).toBe("include a state_commit call in the same message as this action");
+		expect(PAPER_COMMIT_REQUIRED_REASON).toBe(
+			"this action was refused: every action needs a state_commit in the same message. " +
+				"Call state_commit with the version shown in Σ, then repeat this action.",
+		);
 	});
 
 	test("every: allows a call alongside a state_commit and the state_commit itself", () => {
@@ -291,5 +355,70 @@ describe("installPaperMode: commit enforcement", () => {
 		toolCallOutcome(h, ["read"], "read");
 		h.call("before_agent_start", { systemPrompt: "" });
 		expect(toolCallOutcome(h, ["read"], "read")).toBeUndefined();
+	});
+});
+
+/** Deterministic stand-in for a model that omits `state_commit` on 45% of its actions. */
+function omittingCommits(seed: number): () => boolean {
+	let state = seed;
+	return () => {
+		state = (state * 1103515245 + 12345) % 2 ** 31;
+		return state / 2 ** 31 < 0.45;
+	};
+}
+
+describe("installPaperMode: a model that omits state_commit", () => {
+	test("a refusal never evicts the last real output, and exactly the commit-less actions are refused", () => {
+		const h = install({});
+		const omits = omittingCommits(2199);
+		const held: Array<Record<string, unknown>> = [user("fix the bug")];
+		let lastOutput = "";
+		let actions = 0;
+		let commitless = 0;
+		let refusals = 0;
+
+		for (let step = 0; step < 40; step++) {
+			const names: Array<[string, string]> = omits()
+				? [[`a${step}`, "bash"]]
+				: [
+						[`k${step}`, "state_commit"],
+						[`a${step}`, "bash"],
+					];
+			const message = callsMsg(...names);
+			h.call("message_end", { message });
+			held.push(message);
+			actions++;
+			if (names.length === 1) commitless++;
+
+			let blocked = false;
+			for (const [id, name] of names) {
+				const verdict = h.call("tool_call", { toolName: name, toolCallId: id, input: {} }) as
+					| { block: true; reason: string }
+					| undefined;
+				if (verdict === undefined) {
+					const text = name === "state_commit" ? `Σ v${step}` : `output ${step}`;
+					held.push({ ...toolRes(id, text), toolName: name });
+					if (name !== "state_commit") lastOutput = text;
+					continue;
+				}
+				expect(verdict.reason).toBe(PAPER_COMMIT_REQUIRED_REASON);
+				blocked = true;
+				refusals++;
+				held.push({ ...toolRes(id, PAPER_COMMIT_REQUIRED_REASON), toolName: name, isError: true });
+			}
+
+			// What the model sees on its next call.
+			const shown = h
+				.context(held)
+				.map((m) => JSON.stringify((m as { content: unknown }).content))
+				.join("\n");
+			if (lastOutput !== "") expect(shown, `step ${step}`).toContain(lastOutput);
+			if (blocked) expect(shown, `step ${step}`).toContain(PAPER_COMMIT_REQUIRED_REASON);
+		}
+
+		expect(commitless).toBeGreaterThan(0);
+		expect(refusals).toBe(commitless);
+		expect(refusals / actions).toBeGreaterThan(0.3);
+		expect(refusals / actions).toBeLessThan(0.6);
 	});
 });

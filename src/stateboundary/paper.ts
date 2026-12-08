@@ -1,14 +1,14 @@
 /**
  * Paper mode: the prompt is rebuilt on every model call as [Σ, newest user turn, last N
- * complete tool cycles], and every action must arrive with a `state_commit`; `state_get` is exempt. Nothing
- * here calls `replaceTranscript`; pi's transcript is left as is and only the per-call
- * context is projected.
+ * complete tool cycles, the commit reminder], and every action must arrive with a `state_commit`;
+ * `state_get` is exempt. Nothing here calls `replaceTranscript`; pi's transcript is left as is
+ * and only the per-call context is projected.
  *
  * Paper terms: P is the system prompt (PAPER_CONTRACT appended), Σ_t is the Σ message,
  * O_t is the trailing cycles.
  */
 
-import { type BoundaryAPI, type BoundaryDeps, boundaryMessages } from "./stateboundary.js";
+import { type BoundaryAPI, type BoundaryDeps, boundaryMessages, segmentCycles } from "./stateboundary.js";
 import {
 	isStateCommitToolName,
 	isStateGetToolName,
@@ -19,9 +19,6 @@ import {
 	stateCommitCache,
 	stateWindowSetting,
 } from "./statewindow.js";
-
-/** Cycle depth used in paper mode when N is not configured. */
-const PAPER_DEFAULT_TOOL_CYCLES = 1;
 
 export type StateMode = "boundary" | "paper";
 
@@ -48,7 +45,13 @@ export const PAPER_CONTRACT =
 	"state_commit merges a patch onto Σ; a null value deletes a key. Pass the version shown in Σ.\n\n" +
 	"Call state_commit in the same message as each action (every other tool call except state_get).";
 
-export const PAPER_COMMIT_REQUIRED_REASON = "include a state_commit call in the same message as this action";
+export const PAPER_COMMIT_REQUIRED_REASON =
+	"this action was refused: every action needs a state_commit in the same message. " +
+	"Call state_commit with the version shown in Σ, then repeat this action.";
+
+/** Restated after the projected window, where a long tail of tool output buries the system prompt. */
+export const PAPER_COMMIT_REMINDER =
+	"Call state_commit in the same message as every action (state_get excepted); anything else is discarded.";
 
 const POSITIVE_INTEGER = /^[1-9][0-9]*$/;
 
@@ -73,12 +76,7 @@ function parseRequireCommit(raw: string | undefined): RequireCommit | null {
 
 /** Paper configuration, or the condition that refused it. The kill switch and cycle parsing are the boundary mode's. */
 export function paperSetting(options: PaperOptions): PaperConfig | StateWindowOff {
-	const window = stateWindowSetting({
-		enabled: true,
-		killSwitch: options.killSwitch,
-		cycles:
-			options.cycles === undefined || options.cycles === "" ? String(PAPER_DEFAULT_TOOL_CYCLES) : options.cycles,
-	});
+	const window = stateWindowSetting({ enabled: true, killSwitch: options.killSwitch, cycles: options.cycles });
 	if ("condition" in window) return window;
 	const requireCommit = parseRequireCommit(options.requireCommit);
 	if (requireCommit === null) {
@@ -95,26 +93,75 @@ export function paperSetting(options: PaperOptions): PaperConfig | StateWindowOf
 interface PiMessage {
 	role?: unknown;
 	content?: unknown;
+	/** `ToolResultMessage.toolCallId` — the call this result answers. */
+	toolCallId?: unknown;
+	/** Set on the reminder the projection appends. */
+	timestamp?: unknown;
 }
 
 const EMPTY_SIGMA: Sigma = { toolCallId: "", text: "", version: 0, versionText: "0", doc: "{}" };
 
+const NO_REFUSALS: ReadonlySet<string> = new Set();
+
+/** True when every tool result of a complete cycle answers a call named in `refused`. */
+function refusedCycle(
+	messages: readonly PiMessage[],
+	cycle: { start: number; end: number },
+	refused: ReadonlySet<string>,
+): boolean {
+	for (let i = cycle.start; i <= cycle.end; i++) {
+		const message = messages[i]!;
+		if (message.role !== "toolResult") continue;
+		if (typeof message.toolCallId !== "string" || !refused.has(message.toolCallId)) return false;
+	}
+	return true;
+}
+
 /**
- * [Σ, newest user turn, last N complete cycles]. Σ is `{}` at version 0 before any commit.
- * When the trailing window is dropped (N=0, or it cannot be paired), the newest user
- * turn still follows Σ.
+ * Depth handed to `boundaryMessages`: the last `cycles` cycles that produced a real result, plus
+ * every cycle after them, so a refused cycle does not evict the last real output. Only cycles
+ * after the newest user turn count. `cycles` comes back unchanged when nothing was refused or the
+ * tail cannot be paired, which leaves `boundaryMessages` to report that refusal.
+ */
+function windowDepth(messages: readonly PiMessage[], cycles: number, refused: ReadonlySet<string>): number {
+	if (cycles === 0 || refused.size === 0) return cycles;
+	const segmented = segmentCycles(messages);
+	if ("reason" in segmented) return cycles;
+	let tailStart = messages.length;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		if (messages[i]!.role === "user") {
+			tailStart = i + 1;
+			break;
+		}
+	}
+	const tail = segmented.cycles.filter((c) => c.start >= tailStart);
+	const real = tail.filter((c) => !refusedCycle(messages, c, refused));
+	// Nothing real to protect: the window stays at N.
+	if (real.length === 0) return cycles;
+	const keepFrom = real.length > cycles ? real[real.length - cycles]!.start : tailStart;
+	const kept = tail.filter((c) => c.start >= keepFrom);
+	return kept.length;
+}
+
+/**
+ * [Σ, newest user turn, last N complete cycles, the commit reminder]. Σ is `{}` at version 0
+ * before any commit. `refused` names the tool calls pi refused; see `windowDepth`. When the
+ * trailing window is dropped (N=0, or it cannot be paired), the newest user turn still follows Σ.
  */
 export function paperMessages(
 	sigma: Sigma | null,
 	cycles: number,
 	messages: readonly PiMessage[],
 	timestamp: number,
+	refused: ReadonlySet<string> = NO_REFUSALS,
 ): { messages: PiMessage[]; narrowed?: string } {
-	const plan = boundaryMessages(sigma ?? EMPTY_SIGMA, cycles, messages, timestamp);
+	const plan = boundaryMessages(sigma ?? EMPTY_SIGMA, windowDepth(messages, cycles, refused), messages, timestamp);
 	const narrowed = plan.narrowed === undefined ? {} : { narrowed: plan.narrowed };
-	if (plan.messages.length > 1) return { messages: plan.messages, ...narrowed };
+	const reminder: PiMessage = { role: "user", content: PAPER_COMMIT_REMINDER, timestamp };
+	if (plan.messages.length > 1) return { messages: [...plan.messages, reminder], ...narrowed };
 	const newestUser = messages.filter((m) => m.role === "user").at(-1);
-	return { messages: newestUser === undefined ? plan.messages : [...plan.messages, newestUser], ...narrowed };
+	const kept = newestUser === undefined ? plan.messages : [...plan.messages, newestUser];
+	return { messages: [...kept, reminder], ...narrowed };
 }
 
 function toolCallNames(message: PiMessage): string[] | null {
@@ -143,16 +190,20 @@ export function installPaperMode(pi: BoundaryAPI, config: PaperConfig, deps: Pap
 	// Consecutive tool-call messages without a state_commit, and whether the latest one had one.
 	let commitless = 0;
 	let latestHasCommit = true;
+	// Calls this handler refused, by id. Their cycles carry no output of the agent's own, so the
+	// projection reads them as not counting toward N (see paperMessages).
+	const refused = new Set<string>();
 
 	pi.on("before_agent_start", (event) => {
 		commitless = 0;
 		latestHasCommit = true;
+		refused.clear();
 		return { systemPrompt: `${(event as { systemPrompt: string }).systemPrompt}\n\n${PAPER_CONTRACT}` };
 	});
 
 	pi.on("context", (event) => {
 		const held = (event as { messages: PiMessage[] }).messages;
-		const projected = paperMessages(sigmaFromResult(sigmaOf()), config.cycles, held, now());
+		const projected = paperMessages(sigmaFromResult(sigmaOf()), config.cycles, held, now(), refused);
 		if (projected.narrowed !== undefined) log(`[pi-state] trailing cycles dropped: ${projected.narrowed}`);
 		return { messages: projected.messages };
 	});
@@ -168,9 +219,10 @@ export function installPaperMode(pi: BoundaryAPI, config: PaperConfig, deps: Pap
 	});
 
 	pi.on("tool_call", (event) => {
-		const toolName = (event as { toolName?: unknown }).toolName;
-		if (latestHasCommit || isStateCommitToolName(toolName) || isStateGetToolName(toolName)) return undefined;
+		const e = event as { toolName?: unknown; toolCallId?: unknown };
+		if (latestHasCommit || isStateCommitToolName(e.toolName) || isStateGetToolName(e.toolName)) return undefined;
 		if (requireCommit !== "every" && commitless < requireCommit) return undefined;
+		if (typeof e.toolCallId === "string" && e.toolCallId !== "") refused.add(e.toolCallId);
 		return { block: true, reason: PAPER_COMMIT_REQUIRED_REASON };
 	});
 }

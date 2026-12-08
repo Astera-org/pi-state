@@ -390,7 +390,7 @@ describe("PI_STATE_MODE", () => {
 		expect(await prompt({ PI_STATE_MODE: "boundary" })).toBeUndefined();
 	});
 
-	test("paper defaults to one trailing cycle and PI_STATE_WINDOW_CYCLES=0 keeps none", async () => {
+	test("paper keeps four trailing cycles by default, and PI_STATE_WINDOW_CYCLES=0 keeps none", async () => {
 		const held = [
 			userMsg("go"),
 			callMsg("a", "read"),
@@ -404,9 +404,9 @@ describe("PI_STATE_MODE", () => {
 			const context = pi.handlers.find((h) => h.event === "context")!.handler;
 			return (context({ messages: held }, {}) as { messages: unknown[] }).messages;
 		};
-		expect((await project({ PI_STATE_MODE: "paper" })).length).toBe(4);
-		expect((await project({ PI_STATE_MODE: "paper", PI_STATE_WINDOW_CYCLES: "0" })).length).toBe(2);
-		expect((await project({ PI_STATE_MODE: "paper", PI_STATE_WINDOW_CYCLES: "2" })).length).toBe(6);
+		expect((await project({ PI_STATE_MODE: "paper" })).length).toBe(7);
+		expect((await project({ PI_STATE_MODE: "paper", PI_STATE_WINDOW_CYCLES: "0" })).length).toBe(3);
+		expect((await project({ PI_STATE_MODE: "paper", PI_STATE_WINDOW_CYCLES: "1" })).length).toBe(5);
 	});
 
 	test("an invalid mode is refused: logged, with no mode handlers installed", async () => {
