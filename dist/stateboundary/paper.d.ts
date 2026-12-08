@@ -33,8 +33,10 @@ export declare const PAPER_COMMIT_HELD_REASON: string;
  * knows.
  */
 export declare const PAPER_COMMIT_STALE_REASON: string;
+/** A message's state_commit licenses one action; the actions after it are refused with this. */
+export declare const PAPER_COMMIT_LICENSE_REASON = "this action was refused: a state_commit licenses one action. Send it in its own message with a state_commit.";
 /** Restated after the projected window, where a long tail of tool output buries the system prompt. */
-export declare const PAPER_COMMIT_REMINDER = "Call state_commit in the same message as every action (state_get excepted); anything else is discarded.";
+export declare const PAPER_COMMIT_REMINDER: string;
 /** `paper` for unset, empty or `paper`, `boundary` for `boundary`, otherwise the refusal. */
 export declare function stateModeSetting(raw: string | undefined): StateMode | StateWindowOff;
 /** Paper configuration, or the condition that refused it. The kill switch and cycle parsing are the boundary mode's. */

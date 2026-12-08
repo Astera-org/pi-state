@@ -10,6 +10,7 @@ export type { PaperConfig, PaperDeps, PaperOptions, RequireCommit, StateMode } f
 export {
 	installPaperMode,
 	PAPER_COMMIT_HELD_REASON,
+	PAPER_COMMIT_LICENSE_REASON,
 	PAPER_COMMIT_REMINDER,
 	PAPER_COMMIT_REQUIRED_REASON,
 	PAPER_COMMIT_STALE_REASON,

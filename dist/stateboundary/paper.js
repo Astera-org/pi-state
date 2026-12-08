@@ -14,7 +14,8 @@ export const PAPER_CONTRACT = "You are an execution agent working from a persist
     "Everything else has been discarded.\n\n" +
     "Persist everything you will need later (plans, findings, progress, file paths, decisions) with state_commit; nothing else survives. " +
     "state_commit merges a patch onto Σ; a null value deletes a key. Pass the version shown in Σ.\n\n" +
-    "Call state_commit in the same message as each action (every other tool call except state_get).";
+    "Call state_commit in the same message as each action. A message carries one action besides " +
+    "state_get; a state_commit licenses only that action, so an action of its own gets its own message.";
 export const PAPER_COMMIT_REQUIRED_REASON = "this action was refused: every action needs a state_commit in the same message. " +
     "Call state_commit with the version shown in Σ, then repeat this action.";
 /** A state_commit pi refused holds the action until one succeeds. */
@@ -28,8 +29,11 @@ export const PAPER_COMMIT_HELD_REASON = "this action did not run: the last state
  */
 export const PAPER_COMMIT_STALE_REASON = "this action did not run: its state_commit names a version older than Σ. " +
     "Commit at the version state_get reports, then repeat this action.";
+/** A message's state_commit licenses one action; the actions after it are refused with this. */
+export const PAPER_COMMIT_LICENSE_REASON = "this action was refused: a state_commit licenses one action. Send it in its own message with a state_commit.";
 /** Restated after the projected window, where a long tail of tool output buries the system prompt. */
-export const PAPER_COMMIT_REMINDER = "Call state_commit in the same message as every action (state_get excepted); anything else is discarded.";
+export const PAPER_COMMIT_REMINDER = "Put one action in a message, with a state_commit in that same message (state_get excepted); " +
+    "anything else is discarded.";
 /** Refused cycles the projection keeps after the newest cycle that produced real output. */
 const REFUSED_CYCLES_KEPT = DEFAULT_TOOL_CYCLES;
 const POSITIVE_INTEGER = /^[1-9][0-9]*$/;
@@ -91,13 +95,13 @@ function noOwnOutput(messages, cycle, refused) {
 }
 /**
  * The held messages and the depth that produce the trailing window: the last `cycles` cycles that
- * produced real output, plus the cycles after them, of which at most REFUSED_CYCLES_KEPT are
- * refused. A refusal neither evicts the last real output nor grows the window. Cycles before the
- * newest user turn are left alone. `messages` comes back unchanged when nothing was refused, when
- * N is 0, or when the tail cannot be paired, which leaves `boundaryMessages` to report that.
+ * produced real output, plus the cycles after them, of which at most REFUSED_CYCLES_KEPT produced
+ * none. Neither evicts the last real output nor grows the window. Cycles before the newest user
+ * turn are left alone. `messages` comes back unchanged when N is 0 or the tail cannot be paired,
+ * which leaves `boundaryMessages` to report that.
  */
 function windowOf(messages, cycles, refused) {
-    if (cycles === 0 || refused.size === 0)
+    if (cycles === 0)
         return { held: messages, depth: cycles };
     const segmented = segmentCycles(messages);
     if ("reason" in segmented)
@@ -291,6 +295,8 @@ export function installPaperMode(pi, config, deps = {}) {
                 refused.add(e.toolCallId);
             return { block: true, reason };
         };
+        // `1` is `every`: one action per proven commit.
+        const strict = requireCommit === "every" || requireCommit === 1;
         // Both holds run before the K tolerance: K relaxes how often a commit is due, never what a
         // commit that cannot land, or one that was refused, means for the action behind it.
         if (commitVersion !== null && committedAt !== null && commitVersion < committedAt) {
@@ -306,8 +312,15 @@ export function installPaperMode(pi, config, deps = {}) {
             commitUnspent = false;
             return undefined;
         }
-        if (requireCommit !== "every" && commitless < requireCommit)
+        // K tolerates commit-less messages. The tolerance spends the license too, so a commit never
+        // licenses two actions, and it runs only where `every` would have refused.
+        if (!strict && commitless < requireCommit) {
+            commitUnspent = false;
             return undefined;
+        }
+        // The message carried a commit whose one action is already admitted.
+        if (latestHasCommit)
+            return block(PAPER_COMMIT_LICENSE_REASON);
         // A commit that landed alone licenses the action that follows it.
         if (!commitUnspent)
             return block(PAPER_COMMIT_REQUIRED_REASON);

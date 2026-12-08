@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import {
 	installPaperMode,
 	PAPER_COMMIT_HELD_REASON,
+	PAPER_COMMIT_LICENSE_REASON,
 	PAPER_COMMIT_REMINDER,
 	PAPER_COMMIT_REQUIRED_REASON,
 	PAPER_COMMIT_STALE_REASON,
@@ -218,6 +219,30 @@ describe("paperMessages", () => {
 			"toolResult",
 			"user",
 		]);
+	});
+
+	test("a standalone state_commit displaces nothing at N=1, with no refusal recorded", () => {
+		const held: Array<Record<string, unknown>> = [
+			user("go"),
+			callsMsg(["a", "bash"]),
+			toolRes("a", "output"),
+			callsMsg(["k", "state_commit"]),
+			{ ...toolRes("k", "committed"), toolName: "state_commit" },
+		];
+		const out = paperMessages(sigma, 1, held, 1).messages;
+		expect(out.map((m) => JSON.stringify(m.content)).join("\n")).toContain("output");
+	});
+
+	test("a standalone state_get displaces nothing at N=1, with no refusal recorded", () => {
+		const held: Array<Record<string, unknown>> = [
+			user("go"),
+			callsMsg(["a", "bash"]),
+			toolRes("a", "output"),
+			callsMsg(["g", "state_get"]),
+			{ ...toolRes("g", "state"), toolName: "state_get" },
+		];
+		const out = paperMessages(sigma, 1, held, 1).messages;
+		expect(out.map((m) => JSON.stringify(m.content)).join("\n")).toContain("output");
 	});
 
 	test("a cycle of only state_commit and state_get does not displace the last output", () => {
@@ -561,11 +586,44 @@ describe("installPaperMode: commit enforcement", () => {
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "r", input: {} })).toBeUndefined();
 	});
 
-	test("every: a commit licenses one action of its message, not every sibling", () => {
+	test("every: a commit licenses one action of its message, and the rest are told so", () => {
 		const h = install({});
-		h.call("message_end", { message: commitMsg(3, ["a", "read"], ["b", "bash"]) });
+		h.call("message_end", { message: commitMsg(3, ["a", "read"], ["b", "bash"], ["c", "edit"]) });
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "a", input: {} })).toBeUndefined();
 		expect(h.call("tool_call", { toolName: "bash", toolCallId: "b", input: {} })).toEqual({
+			block: true,
+			reason: PAPER_COMMIT_LICENSE_REASON,
+		});
+		expect(h.call("tool_call", { toolName: "edit", toolCallId: "c", input: {} })).toEqual({
+			block: true,
+			reason: PAPER_COMMIT_LICENSE_REASON,
+		});
+	});
+
+	test("K=1: behaves as every, one action per commit", () => {
+		const h = install({ requireCommit: "1" });
+		h.call("message_end", { message: commitMsg(3, ["a", "read"], ["b", "bash"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "a", input: {} })).toBeUndefined();
+		expect(h.call("tool_call", { toolName: "bash", toolCallId: "b", input: {} })).toMatchObject({
+			block: true,
+			reason: PAPER_COMMIT_LICENSE_REASON,
+		});
+		commitLanded(h, "k", 4);
+		h.call("message_end", { message: callsMsg(["c", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "c", input: {} })).toMatchObject({
+			block: true,
+			reason: PAPER_COMMIT_REQUIRED_REASON,
+		});
+	});
+
+	test("K=2: the tolerance spends the license a standalone commit granted", () => {
+		const h = install({ requireCommit: "2" });
+		h.call("message_end", { message: callsMsg(["k", "state_commit"]) });
+		commitLanded(h, "k", 4);
+		h.call("message_end", { message: callsMsg(["a", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "a", input: {} })).toBeUndefined();
+		h.call("message_end", { message: callsMsg(["b", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "b", input: {} })).toMatchObject({
 			block: true,
 			reason: PAPER_COMMIT_REQUIRED_REASON,
 		});
@@ -648,7 +706,7 @@ describe("installPaperMode: a model that omits state_commit", () => {
 	test("finishes every action, keeps the last real output visible, and refuses only commit-less ones", () => {
 		const h = install({});
 		h.sigma.current = commitResult(3);
-		const omits = omittingCommits(7);
+		const omits = omittingCommits(1);
 		const held: Array<Record<string, unknown>> = [user("fix the bug")];
 		const tasks = 12;
 		let version = 3;
@@ -657,8 +715,12 @@ describe("installPaperMode: a model that omits state_commit", () => {
 		let refused = 0;
 		let refusedWithCommit = 0;
 		let omitted = 0;
+		let batched = 0;
+		let resent = 0;
 		// The model works one action at a time. After a refusal it commits and repeats the action,
 		// alternating between one message carrying both and a commit alone followed by the action.
+		// Every fourth work step it batches three actions into one message; only the first runs, and
+		// it resends the rest one per message, each with its own commit.
 		let mode: "work" | "together" | "commitAlone" | "retryAlone" = "work";
 		let split = false;
 
@@ -674,8 +736,9 @@ describe("installPaperMode: a model that omits state_commit", () => {
 		};
 
 		for (let step = 0; completed < tasks && step < 200; step++) {
-			const carries = mode !== "work" || !omits();
-			const names: Array<[string, string]> =
+			const batch = mode === "work" && resent === 0 && step > 0 && step % 4 === 1;
+			const carries = mode !== "work" || resent > 0 || batch || !omits();
+			let names: Array<[string, string]> =
 				mode === "commitAlone"
 					? [[`k${step}`, "state_commit"]]
 					: mode === "retryAlone" || (mode === "work" && !carries)
@@ -684,6 +747,14 @@ describe("installPaperMode: a model that omits state_commit", () => {
 								[`k${step}`, "state_commit"],
 								[`a${step}`, "bash"],
 							];
+			if (batch) {
+				names = [
+					[`k${step}`, "state_commit"],
+					[`a${step}.0`, "bash"],
+					[`a${step}.1`, "bash"],
+					[`a${step}.2`, "bash"],
+				];
+			}
 			if (mode === "work" && !carries) omitted++;
 			const message = callsMsg(...names);
 			h.call("message_end", { message });
@@ -705,6 +776,10 @@ describe("installPaperMode: a model that omits state_commit", () => {
 					blocked = true;
 					refused++;
 					if (names.some(([, n]) => n === "state_commit")) refusedWithCommit++;
+					if (batch) {
+						batched++;
+						expect(verdict.reason, `step ${step}`).toContain("licenses one action");
+					}
 					held.push({ ...toolRes(id, verdict.reason), toolName: name, isError: true });
 					continue;
 				}
@@ -716,8 +791,11 @@ describe("installPaperMode: a model that omits state_commit", () => {
 
 			if (blocked) {
 				if (mode === "work") {
-					split = !split;
-					mode = split ? "commitAlone" : "together";
+					if (batch) resent = 2;
+					else {
+						split = !split;
+						mode = split ? "commitAlone" : "together";
+					}
 				} else if (mode === "together") {
 					mode = "work";
 				}
@@ -728,6 +806,7 @@ describe("installPaperMode: a model that omits state_commit", () => {
 				mode = "work";
 			} else {
 				completed++;
+				if (resent > 0) resent--;
 			}
 
 			// What the model sees on its next call.
@@ -740,8 +819,9 @@ describe("installPaperMode: a model that omits state_commit", () => {
 
 		expect(completed).toBe(tasks);
 		expect(omitted).toBeGreaterThan(0);
-		expect(refused).toBe(omitted);
-		// Every refusal is an action that carried no state_commit of its own.
-		expect(refusedWithCommit).toBe(0);
+		expect(batched).toBeGreaterThan(0);
+		// Every refusal is either a commit-less action or one of the extras in a batched message.
+		expect(refused).toBe(omitted + batched);
+		expect(refusedWithCommit).toBe(batched);
 	});
 });

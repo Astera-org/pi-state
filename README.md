@@ -210,10 +210,10 @@ written relative to the working directory.
   message, last N complete tool cycles, the commit reminder]`, whether or not a commit happened
   this turn. No Σ yet shows `{}` at version 0. `N=0` keeps Σ and the user message only. A
   trailing window that cannot be paired falls back to Σ and the user message. A cycle whose
-  action was refused does not count toward N, and at most four refused cycles are kept, so a
-  refusal neither evicts the last real output nor grows the window. A cycle whose action ran is
-  real even beside a refused sibling; `state_commit` and `state_get` results are not actions, so a
-  cycle of them is not real either.
+  action was refused does not count toward N, and at most four such cycles are kept, so a refusal
+  neither evicts the last real output nor grows the window. A cycle whose action ran is real even
+  beside a refused sibling; `state_commit` and `state_get` results are not actions, so a cycle of
+  them is not real either, whether or not anything was refused.
   The system prompt gets a contract appended (`before_agent_start`): earlier turns are not shown,
   persist everything needed with
   `state_commit`, and call `state_commit` in the same message as each action.
@@ -233,7 +233,8 @@ written relative to the working directory.
     refused;
   - a commit licenses one action: whichever action of its message is preflighted first, or — made
     alone — the action that follows, so an action blocked for want of a commit runs when it is
-    repeated after a commit lands.
+    repeated after a commit lands. K spends the license it tolerates an action with, so a commit
+    never licenses two, and `1` is `every`.
 
   **The sibling of a message's own commit is admitted on the message carrying it, not on that
   commit's outcome.** pi preflights the whole batch before executing any of it, so in parallel
@@ -248,17 +249,18 @@ written relative to the working directory.
   count toward K.
 
   The reasons name the hold: `this action was refused: every action needs a state_commit in the
-  same message. Call state_commit with the version shown in Σ, then repeat this action.`,
-  `this action did not run: the last state_commit was refused. Commit at the version state_get
-  reports, then repeat this action.`, or `this action did not run: its state_commit names a version
-  older than Σ. Commit at the version state_get reports, then repeat this action.` Which calls are
-  blocked:
+  same message. Call state_commit with the version shown in Σ, then repeat this action.`;
+  `this action was refused: a state_commit licenses one action. Send it in its own message with a
+  state_commit.`, for an action behind the one its message's commit licensed; `this action did not
+  run: the last state_commit was refused. Commit at the version state_get reports, then repeat this
+  action.`; or `this action did not run: its state_commit names a version older than Σ. Commit at
+  the version state_get reports, then repeat this action.` Which calls are blocked:
 
   - `every`: every call that holds;
   - `off`: never blocked;
   - K: the holds above still apply; K only decides how many consecutive commit-less messages are
     tolerated (the count includes the current message and resets on a message with a commit or a
-    new prompt; `1` is equivalent to `every`).
+    new prompt).
 
   Run it: `pi -e dist/entrypoint/index.js`. For boundary mode:
   `PI_STATE_MODE=boundary pi -e dist/entrypoint/index.js`.
