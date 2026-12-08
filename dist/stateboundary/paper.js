@@ -21,10 +21,12 @@ export const PAPER_COMMIT_REQUIRED_REASON = "this action was refused: every acti
 export const PAPER_COMMIT_HELD_REASON = "this action did not run: the last state_commit was refused. " +
     "Commit at the version state_get reports, then repeat this action.";
 /**
- * The message's own state_commit names a version other than Σ's. The store's compare-and-set
- * requires the version it holds, so in either direction that commit cannot land.
+ * The message's own state_commit names a version older than the newest commit proven here. The
+ * store's version only moves forward, so that commit cannot land. A commit naming a version at or
+ * above Σ is admitted: an independent write can have moved the store there, and only the store
+ * knows.
  */
-export const PAPER_COMMIT_MISMATCH_REASON = "this action did not run: its state_commit names a version Σ does not show. " +
+export const PAPER_COMMIT_STALE_REASON = "this action did not run: its state_commit names a version older than Σ. " +
     "Commit at the version state_get reports, then repeat this action.";
 /** Restated after the projected window, where a long tail of tool output buries the system prompt. */
 export const PAPER_COMMIT_REMINDER = "Call state_commit in the same message as every action (state_get excepted); anything else is discarded.";
@@ -71,22 +73,21 @@ export function paperSetting(options) {
 const EMPTY_SIGMA = { toolCallId: "", text: "", version: 0, versionText: "0", doc: "{}" };
 const NO_REFUSALS = new Set();
 /**
- * True when every action of a complete cycle was refused, so the cycle produced no output of the
- * agent's own. `state_commit` and `state_get` results are not actions: a cycle of commits is real.
+ * True when a complete cycle produced no output of the agent's own: every action in it was
+ * refused, or it carried no action at all. `state_commit` and `state_get` results are not the
+ * agent's work, and a cycle of them hides the output of the last action that was.
  */
-function refusedCycle(messages, cycle, refused) {
-    let acted = false;
+function noOwnOutput(messages, cycle, refused) {
     for (let i = cycle.start; i <= cycle.end; i++) {
         const message = messages[i];
         if (message.role !== "toolResult")
             continue;
         if (isStateCommitToolName(message.toolName) || isStateGetToolName(message.toolName))
             continue;
-        acted = true;
         if (typeof message.toolCallId !== "string" || !refused.has(message.toolCallId))
             return false;
     }
-    return acted;
+    return true;
 }
 /**
  * The held messages and the depth that produce the trailing window: the last `cycles` cycles that
@@ -109,14 +110,14 @@ function windowOf(messages, cycles, refused) {
         }
     }
     const tail = segmented.cycles.filter((c) => c.start >= tailStart);
-    const real = tail.filter((c) => !refusedCycle(messages, c, refused));
+    const real = tail.filter((c) => !noOwnOutput(messages, c, refused));
     // Nothing real to protect: the last N cycles stand.
     if (real.length === 0)
         return { held: messages, depth: cycles };
     const keptReal = real.slice(Math.max(0, real.length - cycles));
     const keep = new Set(keptReal);
     const oldest = keptReal[0].start;
-    const after = tail.filter((c) => c.start >= oldest && refusedCycle(messages, c, refused));
+    const after = tail.filter((c) => c.start >= oldest && noOwnOutput(messages, c, refused));
     for (const cycle of after.slice(Math.max(0, after.length - REFUSED_CYCLES_KEPT)))
         keep.add(cycle);
     const cut = new Set();
@@ -196,11 +197,12 @@ function commitCallIds(message) {
  * each `state_commit` (`tool_result`).
  *
  * The gate holds an action when Σ is not proven current: a commit pi refused, or one whose result
- * never arrived, holds every later action until a commit succeeds, and a commit naming a version
- * other than Σ's holds its own action, since the store's compare-and-set wants the version it
- * holds. In parallel execution it cannot hold the sibling of the commit in the same message: pi
- * preflights the whole batch before executing any of it, so that commit's outcome is unknown at
- * `tool_call` time. A call another tool issued (codemode) takes its parent's admission.
+ * never arrived, holds every later action until a commit succeeds; a commit naming a version older
+ * than Σ holds its own action, since the store's version only moves forward. It never holds a
+ * commit that may land. In parallel execution it cannot hold the sibling of a message's own commit
+ * beyond the one action that commit licenses: pi preflights the whole batch before executing any of
+ * it, so that commit's outcome is unknown at `tool_call` time. A call another tool issued
+ * (codemode) takes its parent's admission.
  */
 export function installPaperMode(pi, config, deps = {}) {
     const log = deps.log ?? ((message) => console.error(message));
@@ -226,8 +228,7 @@ export function installPaperMode(pi, config, deps = {}) {
     // the next message, so a call still listed there never reported: pi rejects a call before
     // execution and fires no tool_result.
     const pending = new Set();
-    // Whether the action admitted in the latest message was the sibling of its own commit. Such a
-    // message licenses that action, and its commit must not license another.
+    // Whether an action of the latest message already took the license its own commit grants.
     let siblingAllowed = false;
     // A proven commit success no admitted action has spent yet.
     let commitUnspent = false;
@@ -292,18 +293,24 @@ export function installPaperMode(pi, config, deps = {}) {
         };
         // Both holds run before the K tolerance: K relaxes how often a commit is due, never what a
         // commit that cannot land, or one that was refused, means for the action behind it.
-        if (commitVersion !== null && committedAt !== null && commitVersion !== committedAt) {
-            return block(PAPER_COMMIT_MISMATCH_REASON);
+        if (commitVersion !== null && committedAt !== null && commitVersion < committedAt) {
+            return block(PAPER_COMMIT_STALE_REASON);
         }
         if (commitFailed)
             return block(PAPER_COMMIT_HELD_REASON);
-        const tolerance = requireCommit !== "every" && commitless < requireCommit;
-        if (!tolerance && !commitUnspent && !latestHasCommit)
-            return block(PAPER_COMMIT_REQUIRED_REASON);
-        // One commit licenses one action: the sibling admitted beside it, or the action that spends
-        // the license a commit made alone granted.
-        if (latestHasCommit)
+        // The message's own commit licenses one of its actions, whichever preflight reaches it first.
+        // Sequential execution can land that commit before the license runs, so the report's license
+        // goes with it.
+        if (latestHasCommit && !siblingAllowed) {
             siblingAllowed = true;
+            commitUnspent = false;
+            return undefined;
+        }
+        if (requireCommit !== "every" && commitless < requireCommit)
+            return undefined;
+        // A commit that landed alone licenses the action that follows it.
+        if (!commitUnspent)
+            return block(PAPER_COMMIT_REQUIRED_REASON);
         commitUnspent = false;
         return undefined;
     });

@@ -27,10 +27,12 @@ export declare const PAPER_COMMIT_REQUIRED_REASON: string;
 /** A state_commit pi refused holds the action until one succeeds. */
 export declare const PAPER_COMMIT_HELD_REASON: string;
 /**
- * The message's own state_commit names a version other than Σ's. The store's compare-and-set
- * requires the version it holds, so in either direction that commit cannot land.
+ * The message's own state_commit names a version older than the newest commit proven here. The
+ * store's version only moves forward, so that commit cannot land. A commit naming a version at or
+ * above Σ is admitted: an independent write can have moved the store there, and only the store
+ * knows.
  */
-export declare const PAPER_COMMIT_MISMATCH_REASON: string;
+export declare const PAPER_COMMIT_STALE_REASON: string;
 /** Restated after the projected window, where a long tail of tool output buries the system prompt. */
 export declare const PAPER_COMMIT_REMINDER = "Call state_commit in the same message as every action (state_get excepted); anything else is discarded.";
 /** `paper` for unset, empty or `paper`, `boundary` for `boundary`, otherwise the refusal. */
@@ -66,11 +68,12 @@ export interface PaperDeps extends Pick<BoundaryDeps, "sigma" | "now" | "log"> {
  * each `state_commit` (`tool_result`).
  *
  * The gate holds an action when Σ is not proven current: a commit pi refused, or one whose result
- * never arrived, holds every later action until a commit succeeds, and a commit naming a version
- * other than Σ's holds its own action, since the store's compare-and-set wants the version it
- * holds. In parallel execution it cannot hold the sibling of the commit in the same message: pi
- * preflights the whole batch before executing any of it, so that commit's outcome is unknown at
- * `tool_call` time. A call another tool issued (codemode) takes its parent's admission.
+ * never arrived, holds every later action until a commit succeeds; a commit naming a version older
+ * than Σ holds its own action, since the store's version only moves forward. It never holds a
+ * commit that may land. In parallel execution it cannot hold the sibling of a message's own commit
+ * beyond the one action that commit licenses: pi preflights the whole batch before executing any of
+ * it, so that commit's outcome is unknown at `tool_call` time. A call another tool issued
+ * (codemode) takes its parent's admission.
  */
 export declare function installPaperMode(pi: BoundaryAPI, config: PaperConfig, deps?: PaperDeps): void;
 export {};

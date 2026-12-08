@@ -5,9 +5,9 @@ import { beforeEach, describe, expect, test } from "vitest";
 import {
 	installPaperMode,
 	PAPER_COMMIT_HELD_REASON,
-	PAPER_COMMIT_MISMATCH_REASON,
 	PAPER_COMMIT_REMINDER,
 	PAPER_COMMIT_REQUIRED_REASON,
+	PAPER_COMMIT_STALE_REASON,
 	PAPER_CONTRACT,
 	paperMessages,
 	paperSetting,
@@ -205,7 +205,7 @@ describe("paperMessages", () => {
 			...conversation(2),
 			callsMsg(["k", "state_commit"], ["b", "read"]),
 			{ ...toolRes("k", "commit named version 2 and the stored version is 3"), toolName: "state_commit" },
-			toolRes("b", PAPER_COMMIT_MISMATCH_REASON),
+			toolRes("b", PAPER_COMMIT_STALE_REASON),
 		];
 		const out = paperMessages(sigma, 1, held, 1, new Set(["b"])).messages;
 		expect(out.map((m) => m.role)).toEqual([
@@ -218,6 +218,20 @@ describe("paperMessages", () => {
 			"toolResult",
 			"user",
 		]);
+	});
+
+	test("a cycle of only state_commit and state_get does not displace the last output", () => {
+		const held: Array<Record<string, unknown>> = [
+			user("go"),
+			callsMsg(["a", "bash"]),
+			toolRes("a", "output"),
+			callsMsg(["k", "state_commit"]),
+			{ ...toolRes("k", "committed"), toolName: "state_commit" },
+			callsMsg(["b", "bash"]),
+			toolRes("b", PAPER_COMMIT_REQUIRED_REASON),
+		];
+		const out = paperMessages(sigma, 1, held, 1, new Set(["b"])).messages;
+		expect(out.map((m) => JSON.stringify(m.content)).join("\n")).toContain("output");
 	});
 
 	test("a cycle whose action ran stays real at N=1 and at N=4", () => {
@@ -450,7 +464,7 @@ describe("installPaperMode: commit enforcement", () => {
 		h.call("message_end", { message: commitMsg(2, ["r", "read"]) });
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toMatchObject({
 			block: true,
-			reason: PAPER_COMMIT_MISMATCH_REASON,
+			reason: PAPER_COMMIT_STALE_REASON,
 		});
 	});
 
@@ -465,7 +479,7 @@ describe("installPaperMode: commit enforcement", () => {
 		h.call("message_end", { message: commitMsg(2, ["r", "read"]) });
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toEqual({
 			block: true,
-			reason: PAPER_COMMIT_MISMATCH_REASON,
+			reason: PAPER_COMMIT_STALE_REASON,
 		});
 		commitRefused(h, "k");
 		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
@@ -539,12 +553,21 @@ describe("installPaperMode: commit enforcement", () => {
 		});
 	});
 
-	test("every: a commit naming a version above Σ holds its own action", () => {
+	test("every: a commit at the version an independent write reached is not held", () => {
 		const h = install({});
-		h.call("message_end", { message: commitMsg(5, ["r", "read"]) });
-		expect(h.call("tool_call", { toolName: "read", toolCallId: "r", input: {} })).toMatchObject({
+		// The store moved ahead of the cached Σ: state_get reported 2, and the commit names 2.
+		h.sigma.current = commitResult(1);
+		h.call("message_end", { message: commitMsg(2, ["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r", input: {} })).toBeUndefined();
+	});
+
+	test("every: a commit licenses one action of its message, not every sibling", () => {
+		const h = install({});
+		h.call("message_end", { message: commitMsg(3, ["a", "read"], ["b", "bash"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "a", input: {} })).toBeUndefined();
+		expect(h.call("tool_call", { toolName: "bash", toolCallId: "b", input: {} })).toEqual({
 			block: true,
-			reason: PAPER_COMMIT_MISMATCH_REASON,
+			reason: PAPER_COMMIT_REQUIRED_REASON,
 		});
 	});
 

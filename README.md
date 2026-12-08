@@ -212,7 +212,8 @@ written relative to the working directory.
   trailing window that cannot be paired falls back to Σ and the user message. A cycle whose
   action was refused does not count toward N, and at most four refused cycles are kept, so a
   refusal neither evicts the last real output nor grows the window. A cycle whose action ran is
-  real even beside a refused sibling; `state_commit` and `state_get` results are not actions.
+  real even beside a refused sibling; `state_commit` and `state_get` results are not actions, so a
+  cycle of them is not real either.
   The system prompt gets a contract appended (`before_agent_start`): earlier turns are not shown,
   persist everything needed with
   `state_commit`, and call `state_commit` in the same message as each action.
@@ -224,18 +225,23 @@ written relative to the working directory.
   message carrying its own `state_commit`:
 
   - a `state_commit` pi refused holds every later action until one lands;
-  - a `state_commit` naming a version other than Σ's holds its own action, since the store's
-    compare-and-set wants the version it holds and the commit cannot land either way. The version is
-    compared against Σ as it stood when the message ended, so a commit that lands before its
-    sibling is preflighted does not turn that sibling stale;
-  - a commit licenses one action: the one beside it, or — made alone — the action that follows, so
-    an action blocked for want of a commit runs when it is repeated after a commit lands.
+  - a `state_commit` naming a version older than Σ holds its own action: the store's version only
+    moves forward, so that commit cannot land. The version is compared against Σ as it stood when
+    the message ended, so a commit that lands before its sibling is preflighted does not turn that
+    sibling stale. A commit naming a version at or above Σ is admitted — an independent write can
+    have moved the store there, and only the store knows — and is held by the rule above if it is
+    refused;
+  - a commit licenses one action: whichever action of its message is preflighted first, or — made
+    alone — the action that follows, so an action blocked for want of a commit runs when it is
+    repeated after a commit lands.
 
-  **In parallel execution the sibling of a message's own commit cannot be held.** pi preflights the
-  whole batch before executing any of it, so that commit's outcome is unknown when the gate runs,
-  and a commit refused for any reason does not retract the action beside it. Sequential execution
-  preflights each call only after the one before it has run, so there the sibling is held too. What
-  follows a refused commit is held either way.
+  **The sibling of a message's own commit is admitted on the message carrying it, not on that
+  commit's outcome.** pi preflights the whole batch before executing any of it, so in parallel
+  execution no commit outcome is known at the gate and a commit refused for any reason does not
+  retract the action beside it. Sequential execution preflights each call only after the one before
+  it has run, so a sibling behind a commit that ran and was refused is held; a sibling is still
+  admitted when the action comes first in the message, or when the commit was rejected before
+  execution and reported nothing. What follows a refused commit is held either way.
 
   A call another tool issued (codemode and others) takes its parent's admission and spends no
   license. `state_get` is never blocked, and a message containing only `state_get` calls does not
@@ -245,8 +251,8 @@ written relative to the working directory.
   same message. Call state_commit with the version shown in Σ, then repeat this action.`,
   `this action did not run: the last state_commit was refused. Commit at the version state_get
   reports, then repeat this action.`, or `this action did not run: its state_commit names a version
-  Σ does not show. Commit at the version state_get reports, then repeat this action.` Which calls
-  are blocked:
+  older than Σ. Commit at the version state_get reports, then repeat this action.` Which calls are
+  blocked:
 
   - `every`: every call that holds;
   - `off`: never blocked;
