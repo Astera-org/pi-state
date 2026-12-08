@@ -45,7 +45,7 @@ export const PAPER_CONTRACT =
 	"Persist everything you will need later (plans, findings, progress, file paths, decisions) with state_commit; nothing else survives. " +
 	"state_commit merges a patch onto Σ; a null value deletes a key. Pass the version shown in Σ.\n\n" +
 	"Call state_commit in the same message as each action. A message carries one action besides " +
-	"state_get; a state_commit licenses only that action, so an action of its own gets its own message.";
+	"state_get, and a state_commit licenses only that one, so put each action in its own message.";
 
 export const PAPER_COMMIT_REQUIRED_REASON =
 	"this action was refused: every action needs a state_commit in the same message. " +
@@ -173,8 +173,8 @@ function windowOf(
 	}
 	const tail = segmented.cycles.filter((c) => c.start >= tailStart);
 	const real = tail.filter((c) => !noOwnOutput(messages, c, refused));
-	// Nothing real to protect: the last N cycles stand.
-	if (real.length === 0) return { held: messages, depth: cycles };
+	// Nothing real to protect: the cap still stands, so only the newest few cycles are kept.
+	if (real.length === 0) return { held: messages, depth: Math.min(cycles, REFUSED_CYCLES_KEPT) };
 
 	const keptReal = real.slice(Math.max(0, real.length - cycles));
 	const keep = new Set(keptReal);
@@ -368,14 +368,15 @@ export function installPaperMode(pi: BoundaryAPI, config: PaperConfig, deps: Pap
 			commitUnspent = false;
 			return undefined;
 		}
+		// The message carried a commit whose one action is already admitted. This runs before the
+		// tolerance: K decides how often a commit is due, never how many actions one commit covers.
+		if (latestHasCommit) return block(PAPER_COMMIT_LICENSE_REASON);
 		// K tolerates commit-less messages. The tolerance spends the license too, so a commit never
-		// licenses two actions, and it runs only where `every` would have refused.
+		// licenses two actions.
 		if (!strict && commitless < requireCommit) {
 			commitUnspent = false;
 			return undefined;
 		}
-		// The message carried a commit whose one action is already admitted.
-		if (latestHasCommit) return block(PAPER_COMMIT_LICENSE_REASON);
 		// A commit that landed alone licenses the action that follows it.
 		if (!commitUnspent) return block(PAPER_COMMIT_REQUIRED_REASON);
 		commitUnspent = false;

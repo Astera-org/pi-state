@@ -210,8 +210,9 @@ written relative to the working directory.
   message, last N complete tool cycles, the commit reminder]`, whether or not a commit happened
   this turn. No Σ yet shows `{}` at version 0. `N=0` keeps Σ and the user message only. A
   trailing window that cannot be paired falls back to Σ and the user message. A cycle whose
-  action was refused does not count toward N, and at most four such cycles are kept, so a refusal
-  neither evicts the last real output nor grows the window. A cycle whose action ran is real even
+  action was refused does not count toward N, and at most four such cycles are kept — before the
+  first real output too, so a tail of nothing but refusals stays at four — so a refusal neither
+  evicts the last real output nor grows the window. A cycle whose action ran is real even
   beside a refused sibling; `state_commit` and `state_get` results are not actions, so a cycle of
   them is not real either, whether or not anything was refused.
   The system prompt gets a contract appended (`before_agent_start`): earlier turns are not shown,
@@ -233,8 +234,8 @@ written relative to the working directory.
     refused;
   - a commit licenses one action: whichever action of its message is preflighted first, or — made
     alone — the action that follows, so an action blocked for want of a commit runs when it is
-    repeated after a commit lands. K spends the license it tolerates an action with, so a commit
-    never licenses two, and `1` is `every`.
+    repeated after a commit lands. This limit runs before K's tolerance, so K never lets one commit
+    cover two actions; K only spends the license it tolerates an action with, and `1` is `every`.
 
   **The sibling of a message's own commit is admitted on the message carrying it, not on that
   commit's outcome.** pi preflights the whole batch before executing any of it, so in parallel

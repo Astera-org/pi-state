@@ -259,6 +259,18 @@ describe("paperMessages", () => {
 		expect(out.map((m) => JSON.stringify(m.content)).join("\n")).toContain("output");
 	});
 
+	test("the cap holds before the first real output at any N", () => {
+		const held: Array<Record<string, unknown>> = [user("go")];
+		const refused = new Set<string>();
+		for (let i = 0; i < 21; i++) {
+			held.push(callsMsg([`r${i}`, "read"]), toolRes(`r${i}`, PAPER_COMMIT_REQUIRED_REASON));
+			refused.add(`r${i}`);
+		}
+		// The largest N, and 21 refusals before any action ran.
+		const out = paperMessages(sigma, 20, held, 1, refused).messages;
+		expect(out.filter((m) => m.role === "assistant").length).toBe(4);
+	});
+
 	test("a cycle whose action ran stays real at N=1 and at N=4", () => {
 		const held: Array<Record<string, unknown>> = [user("go")];
 		for (const id of ["c0", "c1", "c2", "c3"]) held.push(callsMsg([id, "read"]), toolRes(id, `${id} output`));
@@ -614,6 +626,21 @@ describe("installPaperMode: commit enforcement", () => {
 			block: true,
 			reason: PAPER_COMMIT_REQUIRED_REASON,
 		});
+	});
+
+	test("K=2: a commit licenses one action of its message, as every does", () => {
+		const h = install({ requireCommit: "2" });
+		h.call("message_end", { message: commitMsg(3, ["a", "read"], ["b", "bash"], ["c", "edit"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "a", input: {} })).toBeUndefined();
+		for (const [toolCallId, toolName] of [
+			["b", "bash"],
+			["c", "edit"],
+		]) {
+			expect(h.call("tool_call", { toolName, toolCallId, input: {} })).toEqual({
+				block: true,
+				reason: PAPER_COMMIT_LICENSE_REASON,
+			});
+		}
 	});
 
 	test("K=2: the tolerance spends the license a standalone commit granted", () => {
