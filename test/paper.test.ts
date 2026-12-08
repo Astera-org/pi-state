@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import {
 	installPaperMode,
+	PAPER_COMMIT_HELD_REASON,
 	PAPER_COMMIT_REMINDER,
 	PAPER_COMMIT_REQUIRED_REASON,
 	PAPER_CONTRACT,
@@ -26,6 +27,22 @@ const toolRes = (id: string, text = "") => ({
 	content: text === "" ? ([] as unknown[]) : [{ type: "text", text }],
 	isError: false,
 	timestamp: 1,
+});
+/** An assistant message whose state_commit names `version`, followed by `rest`. */
+const commitMsg = (version: number, ...rest: Array<[id: string, name: string]>) => ({
+	role: "assistant",
+	content: [
+		{ type: "toolCall", id: "k", name: "state_commit", arguments: { version } },
+		...rest.map(([id, name]) => ({ type: "toolCall", id, name, arguments: {} })),
+	],
+	timestamp: 1,
+});
+/** pi's report for a state_commit call: `isError` false proves it, anything else refuses it. */
+const commitReport = (isError?: boolean) => ({
+	toolName: "state_commit",
+	toolCallId: "k",
+	content: [] as unknown[],
+	...(isError === undefined ? {} : { isError }),
 });
 
 /** One user turn followed by `cycles` complete read cycles. */
@@ -161,6 +178,19 @@ describe("paperMessages", () => {
 		const held = conversation(2);
 		const out = paperMessages(sigma, 1, held, 1).messages;
 		for (const m of out.slice(1, -1)) expect(held.includes(m as Record<string, unknown>)).toBe(true);
+	});
+
+	test("a refusal streak keeps the last real cycle and the newest few refusals", () => {
+		const held: Array<Record<string, unknown>> = [user("go"), callsMsg(["r0", "read"]), toolRes("r0", "real")];
+		const refused = new Set<string>();
+		for (let i = 1; i < 101; i++) {
+			held.push(callsMsg([`r${i}`, "read"]), toolRes(`r${i}`, PAPER_COMMIT_REQUIRED_REASON));
+			refused.add(`r${i}`);
+		}
+		const out = paperMessages(sigma, 1, held, 1, refused).messages;
+		// One real cycle and the four newest refusals, and the real output survives.
+		expect(out.filter((m) => m.role === "assistant").length).toBe(5);
+		expect(out.map((m) => JSON.stringify(m.content)).join("\n")).toContain("real");
 	});
 
 	test("keeps the last real cycle when the newest cycle was refused", () => {
@@ -350,6 +380,53 @@ describe("installPaperMode: commit enforcement", () => {
 		expect(toolCallOutcome(h, ["state_commit", "read"], "read")).toBeUndefined();
 	});
 
+	test("every: holds the action of a message whose state_commit names a version Σ has passed", () => {
+		const h = install({});
+		h.call("message_end", { message: commitMsg(2, ["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read" })).toEqual({ block: true, reason: PAPER_COMMIT_HELD_REASON });
+		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read" })).toBeUndefined();
+		h.call("message_end", { message: commitMsg(4, ["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read" })).toBeUndefined();
+	});
+
+	test("every: holds every action after a state_commit pi refused, until one is proven", () => {
+		const h = install({});
+		h.call("message_end", { message: callsMsg(["k", "state_commit"], ["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read" })).toBeUndefined();
+		h.call("tool_result", commitReport(true));
+		h.call("message_end", { message: commitMsg(3, ["r2", "read"]) });
+		expect(h.call("tool_call", { toolName: "read2" })).toEqual({ block: true, reason: PAPER_COMMIT_HELD_REASON });
+		h.call("tool_result", commitReport(false));
+		expect(h.call("tool_call", { toolName: "read2" })).toBeUndefined();
+	});
+
+	test("every: a state_commit report with no isError flag proves nothing", () => {
+		const h = install({});
+		h.call("message_end", { message: callsMsg(["k", "state_commit"]) });
+		h.call("tool_result", commitReport());
+		h.call("message_end", { message: callsMsg(["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read" })).toMatchObject({ block: true });
+	});
+
+	test("every: a commit made alone proves one action, which the next message must commit again", () => {
+		const h = install({});
+		h.call("message_end", { message: callsMsg(["k", "state_commit"]) });
+		h.call("tool_result", commitReport(false));
+		expect(h.call("tool_call", { toolName: "read" })).toBeUndefined();
+		h.call("message_end", { message: callsMsg(["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read" })).toMatchObject({ block: true });
+	});
+
+	test("every: an action refused for want of a commit runs once a later commit is proven", () => {
+		const h = install({});
+		expect(toolCallOutcome(h, ["read"], "read")).toEqual({ block: true, reason: PAPER_COMMIT_REQUIRED_REASON });
+		h.call("message_end", { message: callsMsg(["k", "state_commit"]) });
+		h.call("tool_result", commitReport(false));
+		h.call("message_end", { message: callsMsg(["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read" })).toBeUndefined();
+	});
+
 	test("resets the count at the start of a new prompt", () => {
 		const h = install({ requireCommit: "2" });
 		toolCallOutcome(h, ["read"], "read");
@@ -368,27 +445,33 @@ function omittingCommits(seed: number): () => boolean {
 }
 
 describe("installPaperMode: a model that omits state_commit", () => {
-	test("a refusal never evicts the last real output, and exactly the commit-less actions are refused", () => {
+	test("finishes every action, keeps the last real output visible, and refuses only commit-less ones", () => {
 		const h = install({});
 		const omits = omittingCommits(2199);
 		const held: Array<Record<string, unknown>> = [user("fix the bug")];
+		const tasks = 12;
 		let lastOutput = "";
-		let actions = 0;
-		let commitless = 0;
-		let refusals = 0;
+		let completed = 0;
+		let refused = 0;
+		let omitted = 0;
+		// The model works one action at a time. After a refusal it commits on its own, then repeats
+		// the action in the message after that.
+		let mode: "work" | "commit" | "retry" = "work";
 
-		for (let step = 0; step < 40; step++) {
-			const names: Array<[string, string]> = omits()
-				? [[`a${step}`, "bash"]]
-				: [
-						[`k${step}`, "state_commit"],
-						[`a${step}`, "bash"],
-					];
+		for (let step = 0; step < 200 && completed < tasks; step++) {
+			const names: Array<[string, string]> =
+				mode === "commit"
+					? [[`k${step}`, "state_commit"]]
+					: mode === "retry" || omits()
+						? [[`a${step}`, "bash"]]
+						: [
+								[`k${step}`, "state_commit"],
+								[`a${step}`, "bash"],
+							];
 			const message = callsMsg(...names);
 			h.call("message_end", { message });
 			held.push(message);
-			actions++;
-			if (names.length === 1) commitless++;
+			if (mode === "work" && names.length === 1) omitted++;
 
 			let blocked = false;
 			for (const [id, name] of names) {
@@ -398,13 +481,28 @@ describe("installPaperMode: a model that omits state_commit", () => {
 				if (verdict === undefined) {
 					const text = name === "state_commit" ? `Σ v${step}` : `output ${step}`;
 					held.push({ ...toolRes(id, text), toolName: name });
+					h.call("tool_result", {
+						toolName: name,
+						toolCallId: id,
+						isError: false,
+						content: [{ type: "text", text }],
+					});
 					if (name !== "state_commit") lastOutput = text;
 					continue;
 				}
-				expect(verdict.reason).toBe(PAPER_COMMIT_REQUIRED_REASON);
+				expect(verdict.reason, `step ${step}`).toContain("state_commit");
 				blocked = true;
-				refusals++;
+				refused++;
 				held.push({ ...toolRes(id, PAPER_COMMIT_REQUIRED_REASON), toolName: name, isError: true });
+			}
+
+			if (blocked) {
+				if (mode === "work") mode = "commit";
+			} else if (mode === "work" || mode === "retry") {
+				completed++;
+				mode = "work";
+			} else {
+				mode = "retry";
 			}
 
 			// What the model sees on its next call.
@@ -413,12 +511,10 @@ describe("installPaperMode: a model that omits state_commit", () => {
 				.map((m) => JSON.stringify((m as { content: unknown }).content))
 				.join("\n");
 			if (lastOutput !== "") expect(shown, `step ${step}`).toContain(lastOutput);
-			if (blocked) expect(shown, `step ${step}`).toContain(PAPER_COMMIT_REQUIRED_REASON);
 		}
 
-		expect(commitless).toBeGreaterThan(0);
-		expect(refusals).toBe(commitless);
-		expect(refusals / actions).toBeGreaterThan(0.3);
-		expect(refusals / actions).toBeLessThan(0.6);
+		expect(completed).toBe(tasks);
+		expect(omitted).toBeGreaterThan(0);
+		expect(refused).toBe(omitted);
 	});
 });

@@ -210,14 +210,31 @@ written relative to the working directory.
   message, last N complete tool cycles, the commit reminder]`, whether or not a commit happened
   this turn. No Σ yet shows `{}` at version 0. `N=0` keeps Σ and the user message only. A
   trailing window that cannot be paired falls back to Σ and the user message. A cycle whose
-  results all answer calls this extension blocked does not count toward N, so a refusal keeps
-  the last real output in the window. The system prompt gets a contract appended
+  results all answer calls this extension blocked does not count toward N, and at most four
+  refused cycles are kept, so a refusal neither evicts the last real output nor grows the
+  window. The system prompt gets a contract appended
   (`before_agent_start`): earlier turns are not shown, persist everything needed with
   `state_commit`, and call `state_commit` in the same message as each action.
   `replaceTranscript` is not used, so `pi` does not need it in this mode.
 
-  `PI_STATE_REQUIRE_COMMIT` sets how the contract is enforced. A non-`state_commit` tool call from an assistant message with no `state_commit` call is blocked with the reason `this action was refused: every action needs a state_commit in the same message. Call state_commit with the version shown in Σ, then repeat this action.`:
-  - `every`: every such message is blocked;
+  `PI_STATE_REQUIRE_COMMIT` sets how the contract is enforced. An action is gated on confirmed
+  commit success rather than on the presence of a `state_commit` call: pi preflights every call of
+  a message before executing any of them, so a commit's outcome is unknowable when its siblings
+  are gated. `tool_result` reports each `state_commit` back, and:
+
+  - a `state_commit` pi reports as failed holds every later action until one succeeds;
+  - a message whose `state_commit` names a version below Σ holds its own action, since the store
+    only moves forward and that commit cannot land;
+  - a `state_commit` made alone proves one action, so an action blocked for want of a commit runs
+    when it is repeated.
+
+  A call that is not admitted is blocked with the reason `this action was refused: every action
+  needs a state_commit in the same message. Call state_commit with the version shown in Σ, then
+  repeat this action.` — or, when a commit pi refused or a version Σ has passed is what holds it,
+  `this action did not run: no state_commit success is confirmed. Commit at the version state_get
+  reports, then repeat this action.` Which calls are blocked:
+
+  - `every`: every call from a message that is not admitted;
   - `off`: never blocked;
   - K: blocked once K consecutive tool-call messages have had no `state_commit` (the
     count includes the current message and resets on a message with a commit or a new

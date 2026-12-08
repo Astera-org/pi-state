@@ -24,6 +24,8 @@ export interface PaperOptions {
 }
 export declare const PAPER_CONTRACT: string;
 export declare const PAPER_COMMIT_REQUIRED_REASON: string;
+/** A state_commit pi refused, or one naming a version Σ has passed, holds the action with this. */
+export declare const PAPER_COMMIT_HELD_REASON: string;
 /** Restated after the projected window, where a long tail of tool output buries the system prompt. */
 export declare const PAPER_COMMIT_REMINDER = "Call state_commit in the same message as every action (state_get excepted); anything else is discarded.";
 /** `paper` for unset, empty or `paper`, `boundary` for `boundary`, otherwise the refusal. */
@@ -41,7 +43,7 @@ interface PiMessage {
 }
 /**
  * [Σ, newest user turn, last N complete cycles, the commit reminder]. Σ is `{}` at version 0
- * before any commit. `refused` names the tool calls pi refused; see `windowDepth`. When the
+ * before any commit. `refused` names the tool calls pi refused; see `windowOf`. When the
  * trailing window is dropped (N=0, or it cannot be paired), the newest user turn still follows Σ.
  */
 export declare function paperMessages(sigma: Sigma | null, cycles: number, messages: readonly PiMessage[], timestamp: number, refused?: ReadonlySet<string>): {
@@ -52,8 +54,15 @@ export interface PaperDeps extends Pick<BoundaryDeps, "sigma" | "now" | "log"> {
 }
 /**
  * Registers the paper-mode handlers: the contract on `before_agent_start`, the projection on
- * `context`, and, unless `requireCommit` is `off`, the commit requirement on `tool_call`,
- * driven by the tool calls of each finalized assistant message (`message_end`).
+ * `context`, and, unless `requireCommit` is `off`, the commit requirement on `tool_call`, driven by
+ * the tool calls of each finalized assistant message (`message_end`) and by what pi reports for
+ * each `state_commit` (`tool_result`).
+ *
+ * An action is gated on confirmed commit success rather than on the presence of a `state_commit`
+ * call. pi preflights every call of a message before executing any of them, so the outcome of the
+ * commit in the same message is unknowable at `tool_call` time; the gate holds back what it can:
+ * the actions after a commit pi refused, and the sibling of a commit naming a version Σ has
+ * passed.
  */
 export declare function installPaperMode(pi: BoundaryAPI, config: PaperConfig, deps?: PaperDeps): void;
 export {};
