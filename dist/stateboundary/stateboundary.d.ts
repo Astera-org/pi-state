@@ -1,11 +1,11 @@
 /**
- * The message list paper mode (paper.ts) projects on every model call: newest Σ, newest
- * user turn, and trailing tool cycles. statewindow.ts supplies the cache, extraction, and config.
+ * The message list paper mode (paper.ts) projects on every model call: Σ, newest user turn,
+ * and trailing tool cycles.
  *
  * Retained messages preserve object identity and tool pairing. An invalid trailing window
  * falls back to Σ alone and reports the reason.
  */
-import { type Sigma, type StateWindowOff } from "./statewindow.js";
+import { type StateWindowOff } from "./statewindow.js";
 /**
  * pi's message shape, structurally. Only the fields this module reads are named; messages are
  * passed through by reference and never rebuilt.
@@ -32,11 +32,10 @@ export declare function segmentCycles(messages: readonly PiMessage[]): {
     reason: string;
 };
 /**
- * Σ as a user message containing the preamble and exact committed bytes.
- * String content reaches the provider without parsing, preserving number precision
- * and canonical byte size. The caller supplies the timestamp.
+ * Σ as a user message: the preamble, then `sigma`, Σ's JSON text. String content reaches
+ * the provider without parsing, preserving number precision and byte size.
  */
-export declare function sigmaMessage(sigma: Sigma, timestamp: number): PiMessage;
+export declare function sigmaMessage(sigma: string, timestamp: number): PiMessage;
 export interface BoundaryPlan {
     /** Σ, then the retained messages, in order. */
     messages: PiMessage[];
@@ -47,7 +46,7 @@ export interface BoundaryPlan {
  * Order: Σ, newest user turn (O), then its last N complete tool cycles.
  * Retained pi message objects preserve every field and tool pairing.
  */
-export declare function boundaryMessages(sigma: Sigma, cycles: number, held: readonly PiMessage[], timestamp: number): BoundaryPlan;
+export declare function boundaryMessages(sigma: string, cycles: number, held: readonly PiMessage[], timestamp: number): BoundaryPlan;
 /** The slice of pi's extension API this module drives. */
 export interface BoundaryAPI {
     on(event: string, handler: (event: unknown, ctx: unknown) => unknown): void;

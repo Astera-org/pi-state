@@ -1,37 +1,13 @@
 /**
- * State-loop configuration, successful-commit caching, exact doc/version extraction, and
- * preamble generation. stateboundary.ts and paper.ts deliver the result.
- * Malformed configuration disables the mode. Success requires pi's isError=false.
+ * State-loop configuration, the Σ preamble, and exact member extraction from JSON text.
+ * Malformed configuration disables the mode.
  */
 /** The trailing tool-cycle depth used when N is not configured. Constant; Σ carries anything older. */
 export const DEFAULT_TOOL_CYCLES = 1;
 /** Maximum trailing cycles. At roughly 500–2000 tokens per cycle, 20 cycles occupy 10–40k tokens. */
 export const MAX_TOOL_CYCLES = 20;
-/**
- * The names a `state_commit` tool result is accepted under: the local tool name registered by
- * `src/entrypoint`, and the MCP-style `mcp__sproot__state_commit` for callers that front this
- * module with an MCP-backed tool.
- *
- * Names are matched exactly, not by suffix: `mcp__sproot-engram__state_commit` is a different
- * tool and is not eligible to become Σ.
- */
-export const STATE_COMMIT_TOOL_NAMES = ["state_commit", "mcp__sproot__state_commit"];
-/**
- * Payload keys: version is a JSON number and doc a JSON object. Both reach the
- * prompt as exact sliced bytes. Success is determined separately by pi's isError flag.
- */
-export const STATE_COMMIT_VERSION_KEY = "version";
-export const STATE_COMMIT_DOC_KEY = "doc";
-/** Prefix of this module's diagnostics. */
-const LOG_PREFIX = "pi-state-window";
-/**
- * Preamble stating that earlier turns are absent and providing the next commit's CAS
- * version. The version is copied from the payload's exact bytes.
- */
-export function stateWindowPreamble(version) {
-    return (`Your durable working state, as you last committed it with state_commit (version ${version}). ` +
-        "Earlier turns of this run are not in this prompt; what follows is what survives of them.\n\n");
-}
+/** Precedes Σ in the prompt. */
+export const STATE_WINDOW_PREAMBLE = "Your durable working state Σ. Earlier turns of this run are not in this prompt; what follows is what survives of them.\n\n";
 const CYCLES_PATTERN = /^[0-9]+$/;
 /**
  * Parses a base-10 integer in 0..MAX_TOOL_CYCLES. Unset or empty uses
@@ -65,7 +41,7 @@ function killSwitch(raw) {
 }
 /** The longest raw value quoted into a diagnostic. */
 const MAX_QUOTED = 60;
-export function quoted(raw) {
+function quoted(raw) {
     if (raw === undefined)
         return "(unset)";
     return JSON.stringify(raw.length > MAX_QUOTED ? `${raw.slice(0, MAX_QUOTED)}…` : raw);
@@ -91,185 +67,6 @@ export function stateWindowSetting(options) {
         };
     }
     return { cycles };
-}
-export function isStateCommitToolName(name) {
-    return typeof name === "string" && STATE_COMMIT_TOOL_NAMES.includes(name);
-}
-const STATE_GET_TOOL_NAMES = ["state_get", "mcp__sproot__state_get"];
-export function isStateGetToolName(name) {
-    return typeof name === "string" && STATE_GET_TOOL_NAMES.includes(name);
-}
-/** A tool result's payload as text, from a string, an array of parts, or any other JSON value. */
-export function toolResultText(content) {
-    if (typeof content === "string")
-        return content;
-    if (Array.isArray(content)) {
-        return content
-            .map((part) => {
-            if (typeof part === "string")
-                return part;
-            if (part !== null && typeof part === "object" && typeof part.text === "string") {
-                return part.text;
-            }
-            return JSON.stringify(part) ?? "";
-        })
-            .join("\n");
-    }
-    if (content === null || content === undefined)
-        return "";
-    return JSON.stringify(content) ?? "";
-}
-/**
- * Returns a successful commit result or null. Requires an exact accepted tool name,
- * literal isError=false, and a non-empty call id. Missing flags refuse.
- */
-export function observeStateCommitResult(event) {
-    if (event === null || typeof event !== "object" || Array.isArray(event))
-        return null;
-    const e = event;
-    if (!isStateCommitToolName(e.toolName))
-        return null;
-    if (e.isError !== false)
-        return null;
-    if (typeof e.toolCallId !== "string" || e.toolCallId === "")
-        return null;
-    // Frozen: `text` is the bytes Σ is extracted from.
-    return Object.freeze({ text: toolResultText(e.content) });
-}
-export function newStateCommitCache() {
-    let newest = null;
-    return Object.freeze({
-        observe(event) {
-            const seen = observeStateCommitResult(event);
-            // A result that is not a proven state_commit success leaves the previous Σ standing: the
-            // newest success is Σ, and a later refusal must not shadow it.
-            if (seen !== null)
-                newest = seen;
-        },
-        latest: () => newest,
-    });
-}
-function newBoundStateCommitCache() {
-    let sigma = newStateCommitCache();
-    let sessionId = null;
-    // Freeze methods to preserve their reads of the current binding.
-    return Object.freeze({
-        observe: (event) => sigma.observe(event),
-        latest: () => sigma.latest(),
-        sessionId: () => sessionId,
-        rebind: (next, id) => {
-            sigma = next;
-            sessionId = id;
-        },
-    });
-}
-// Internal frozen binding; callers receive the frozen view below.
-const bound = newBoundStateCommitCache();
-/**
- * The view every caller outside this module gets: two frozen methods delegating to the
- * current binding. `rebind` and `sessionId` are absent at runtime.
- */
-const view = Object.freeze({
-    observe: (event) => bound.observe(event),
-    latest: () => bound.latest(),
-});
-/** The process-wide cache. Safe to capture, including its methods: both resolve the current binding when called. */
-export function stateCommitCache() {
-    return view;
-}
-/** Drop what the process has cached. For tests. */
-export function resetStateCommitCache() {
-    bound.rebind(newStateCommitCache(), null);
-}
-/**
- * Replays entry messages through the live-result gate in branch order. Persisted
- * toolResult messages use the same toolName, toolCallId, content, and isError fields.
- * Malformed entries and unsuccessful results are ignored.
- */
-export function seedStateCommitCacheFromEntries(cache, entries) {
-    for (const entry of entries) {
-        if (entry === null || typeof entry !== "object")
-            continue;
-        cache.observe(entry.message);
-    }
-}
-/**
- * Current branch entries, or null when unavailable. getBranch walks the in-memory
- * parent chain without file I/O or transcript flushing. It excludes other branches
- * and retains commits removed from context by compaction.
- */
-function sessionBranchEntries(ctx) {
-    const manager = sessionManagerOf(ctx);
-    if (manager === null || typeof manager.getBranch !== "function")
-        return null;
-    let entries;
-    try {
-        entries = manager.getBranch();
-    }
-    catch {
-        return null;
-    }
-    return Array.isArray(entries) ? entries : null;
-}
-function sessionManagerOf(ctx) {
-    if (ctx === null || typeof ctx !== "object")
-        return null;
-    const manager = ctx.sessionManager;
-    if (manager === null || typeof manager !== "object")
-        return null;
-    return manager;
-}
-/**
- * Session id, or null when unavailable. pi assigns a new id on /new and /fork and
- * restores it from the file header on resume. Moving the file preserves identity.
- */
-function sessionIdentity(ctx) {
-    const manager = sessionManagerOf(ctx);
-    if (manager === null || typeof manager.getSessionId !== "function")
-        return null;
-    let id;
-    try {
-        id = manager.getSessionId();
-    }
-    catch {
-        return null;
-    }
-    return typeof id === "string" && id !== "" ? id : null;
-}
-/**
- * Restores the cache on every session_start (/new, /fork, /resume, reload).
- * SessionManager.open loads entries before session_start. Persisted entries have shape
- * `{type:"message", message:{role:"toolResult", toolCallId, toolName, content, isError}}`;
- * isError survives JSON serialization and reload.
- *
- * A readable branch replaces the cache. With an unreadable branch, only a matching
- * non-null session id retains it; a different, unreadable, or unrecorded id clears it.
- */
-export function seedStateCommitCache(ctx, log) {
-    const id = sessionIdentity(ctx);
-    const entries = sessionBranchEntries(ctx);
-    if (entries !== null) {
-        const sigma = newStateCommitCache();
-        seedStateCommitCacheFromEntries(sigma, entries);
-        bound.rebind(sigma, id);
-        return;
-    }
-    if (id !== null && id === bound.sessionId()) {
-        log?.(`[${LOG_PREFIX}] this pi exposes no readable session branch, but this is still session ${id} — kept the Σ already cached`);
-        return;
-    }
-    // Record the cleared session's identity so later reloads retain its new commits.
-    bound.rebind(newStateCommitCache(), id);
-    log?.(`[${LOG_PREFIX}] this pi exposes no readable session branch and this session is not the one the cache was built for — cleared Σ rather than carry another session's into it`);
-}
-/**
- * Register the cache on pi's `tool_result` event. The handler returns undefined, leaving the
- * event unmodified. `observe` is total over `unknown` and does not throw.
- */
-export function installStateCommitCache(pi) {
-    pi.on("tool_result", (event) => {
-        bound.observe(event);
-    });
 }
 /**
  * The exact bytes of a top-level member's value in a JSON object text, or null when the text
@@ -375,25 +172,5 @@ function scanValue(text, i) {
     while (i < text.length && !",}] \t\n\r".includes(text[i]))
         i++;
     return i > start ? i : -1;
-}
-/** A JSON number, as the sliced `version` bytes must spell one. */
-const JSON_NUMBER = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/;
-/**
- * Extracts Σ from a successful cached result. Returns null unless version is a JSON
- * number and doc starts with an object. Checks use sliced bytes without parsing the payload.
- *
- * The prompt receives exact doc/version bytes. JSON.parse rounds 9999999999999999 to
- * 10000000000000000; reserialization can exceed the measured canonical byte cap.
- */
-export function sigmaFromResult(cached) {
-    if (cached === null)
-        return null;
-    const doc = rawJsonMember(cached.text, STATE_COMMIT_DOC_KEY);
-    if (doc === null || doc[0] !== "{")
-        return null;
-    const versionText = rawJsonMember(cached.text, STATE_COMMIT_VERSION_KEY);
-    if (versionText === null || !JSON_NUMBER.test(versionText))
-        return null;
-    return { versionText, doc };
 }
 //# sourceMappingURL=statewindow.js.map

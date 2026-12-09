@@ -38,7 +38,7 @@ export interface Field {
     /** Required (> 0) for a list field, and rejected on every other kind. */
     maxItems?: number;
     /** What this key holds. Optional; at most MAX_DESC_BYTES bytes, because it is included
-     * in every request's `state_commit` schema. */
+     * in every request's patch schema. */
     desc?: string;
 }
 /** The closed top-level key set an agent's Sigma may use, plus the byte cap on the

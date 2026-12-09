@@ -1,8 +1,8 @@
-// Maps this package's environment variables onto `PaperOptions`
-// (src/stateboundary/paper.ts), the object that module's fail-closed parsing runs on.
-// `PI_STATE_LOOP` is the kill switch; `PI_STATE_REQUIRE_COMMIT` sets the commit enforcement.
+// Maps this package's environment variables onto `StateWindowOptions`
+// (src/stateboundary/statewindow.ts), the object that module's fail-closed parsing runs on.
+// `PI_STATE_LOOP` is the kill switch.
 
-import type { PaperOptions } from "../stateboundary/index.js";
+import type { StateWindowOptions } from "../stateboundary/index.js";
 
 /**
  * State-loop kill switch. Unset, empty, or affirmative (1/true/yes/on) allows the mode.
@@ -14,19 +14,12 @@ export const ENV_STATE_LOOP = "PI_STATE_LOOP";
  * `DEFAULT_TOOL_CYCLES`; see `parseToolCycles` for the parsing contract. */
 export const ENV_STATE_WINDOW_CYCLES = "PI_STATE_WINDOW_CYCLES";
 
-/** `every` (default), `off`, or a positive integer K. Other values refuse installation. */
-export const ENV_STATE_REQUIRE_COMMIT = "PI_STATE_REQUIRE_COMMIT";
-
 /** The active model's context window, in tokens, for auto sizing a schema with no
  * `maxStateBytes` (see `../agentstate/schema.ts`). Used when `pi` has not reported a
  * model; a model reported at `session_start`/`model_select` takes precedence (see
  * `autocap.ts`). Unset or not a positive number means no value. */
 export const ENV_STATE_CONTEXT_WINDOW_TOKENS = "PI_STATE_CONTEXT_WINDOW_TOKENS";
 
-export function paperOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): PaperOptions {
-	return {
-		killSwitch: env[ENV_STATE_LOOP],
-		cycles: env[ENV_STATE_WINDOW_CYCLES],
-		requireCommit: env[ENV_STATE_REQUIRE_COMMIT],
-	};
+export function paperOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): StateWindowOptions {
+	return { killSwitch: env[ENV_STATE_LOOP], cycles: env[ENV_STATE_WINDOW_CYCLES] };
 }

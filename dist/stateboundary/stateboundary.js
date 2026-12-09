@@ -1,12 +1,12 @@
 /**
- * The message list paper mode (paper.ts) projects on every model call: newest Σ, newest
- * user turn, and trailing tool cycles. statewindow.ts supplies the cache, extraction, and config.
+ * The message list paper mode (paper.ts) projects on every model call: Σ, newest user turn,
+ * and trailing tool cycles.
  *
  * Retained messages preserve object identity and tool pairing. An invalid trailing window
  * falls back to Σ alone and reports the reason.
  */
 import { pairCycles } from "./pairing.js";
-import { stateWindowPreamble } from "./statewindow.js";
+import { STATE_WINDOW_PREAMBLE } from "./statewindow.js";
 /**
  * Call ids from an assistant's ToolCall content blocks, in order; null for no calls.
  * Each parallel call requires a toolResult with a matching toolCallId.
@@ -77,16 +77,11 @@ export function segmentCycles(messages) {
     return { cycles: paired.cycles };
 }
 /**
- * Σ as a user message containing the preamble and exact committed bytes.
- * String content reaches the provider without parsing, preserving number precision
- * and canonical byte size. The caller supplies the timestamp.
+ * Σ as a user message: the preamble, then `sigma`, Σ's JSON text. String content reaches
+ * the provider without parsing, preserving number precision and byte size.
  */
 export function sigmaMessage(sigma, timestamp) {
-    return {
-        role: "user",
-        content: stateWindowPreamble(sigma.versionText) + sigma.doc,
-        timestamp,
-    };
+    return { role: "user", content: STATE_WINDOW_PREAMBLE + sigma, timestamp };
 }
 /**
  * Order: Σ, newest user turn (O), then its last N complete tool cycles.

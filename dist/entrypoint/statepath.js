@@ -26,9 +26,9 @@ function sessionIdOf(ctx) {
     return typeof id === "string" ? id : undefined;
 }
 /**
- * Returns a resolver from a tool-execution `ctx` to the state file. pi hands `ctx` to a
- * tool only when it executes, so the session id is unavailable at install time. The result
- * is cached per session id, so the lookup runs, and logs, once per session.
+ * Returns a resolver from an event handler's `ctx` to the state file. pi hands `ctx` to a
+ * handler only when an event fires, so the session id is unavailable at install time. The
+ * result is cached per session id, so the lookup runs, and logs, once per session.
  */
 export function stateLocator(opts) {
     if (opts.statePath !== undefined) {

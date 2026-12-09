@@ -1,9 +1,8 @@
-// Adapts an agentstate `Schema` into the JSON Schema `state_commit` advertises: a `patch`
-// argument with one property per declared key, each type unioned with `null` (null
-// deletes a key; see merge.ts), a list also carrying `maxItems`, and
-// `additionalProperties: false` for the closed key set; plus the `version` argument, the
-// file backend's compare-and-set token.
-import { declaredKeys, Kind } from "../agentstate/index.js";
+// Adapts an agentstate `Schema` into the JSON Schema of the state patch, sent in P: one
+// property per declared key, each type unioned with `null` (null deletes a key; see
+// merge.ts), a list also carrying `maxItems`, and `additionalProperties: false` for the
+// closed key set.
+import { declaredKeys, Kind, schemaCap } from "../agentstate/index.js";
 /** The JSON types a list item may take: every kind except array, since an array may
  * appear only at a declared list key (agentstate's NestedListError). */
 const LIST_ITEM_TYPES = ["string", "number", "boolean", "object", "null"];
@@ -29,7 +28,7 @@ function patchProperty(field) {
     }
     return prop;
 }
-/** The `patch` argument's own schema: the declared key set, closed. */
+/** The patch's schema: the declared key set, closed. */
 export function patchSchema(schema) {
     const properties = {};
     for (const name of declaredKeys(schema))
@@ -41,19 +40,8 @@ export function patchSchema(schema) {
         additionalProperties: false,
     };
 }
-/** `state_commit`'s whole input schema: `patch` (schema-derived) plus the CAS `version`. */
-export function stateCommitInputSchema(schema) {
-    return {
-        type: "object",
-        properties: {
-            patch: patchSchema(schema),
-            version: {
-                type: "integer",
-                description: "the version you read with state_get (0 if you have no state yet). REQUIRED: it is the compare-and-set token, so a commit decided against an older version is refused instead of overwriting a newer one.",
-            },
-        },
-        required: ["patch", "version"],
-        additionalProperties: false,
-    };
+/** The patch schema and Σ's byte cap, as P states them. */
+export function patchSchemaText(schema) {
+    return `The state patch's JSON Schema: ${JSON.stringify(patchSchema(schema))}\nΣ, as compact JSON, holds at most ${schemaCap(schema)} bytes.`;
 }
 //# sourceMappingURL=patchschema.js.map

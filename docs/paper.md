@@ -32,20 +32,22 @@ The method pi-state implements.
 
 | Method | pi |
 | --- | --- |
-| P (Eq. 2) | `pi`'s system prompt with the state contract appended (`before_agent_start`), the tool catalog, and the newest user message; constant within a turn |
+| P (Eq. 2) | `pi`'s system prompt with the state contract and the patch schema appended (`before_agent_start`), the tool catalog, and the newest user message; constant within a turn |
 | Σ_t (Eq. 2) | Σ as JSON, in one user message after the newest user message; `context` returns only these two |
 | O_t (Eq. 2) | the last action's result without that action, in the same user message; absent before the first action |
 | R_t (Eq. 3) | the assistant message's text and thinking; never in a later prompt |
-| ΔΣ_t, a_t (Eq. 3) | one patch and one action in the same assistant output; extra actions are removed at `message_end`. Mechanism: see Deviations |
+| ΔΣ_t, a_t (Eq. 3) | ΔΣ_t: the one fenced `state_patch` block in the assistant message's text, read and removed at `message_end`; a message without one carries `{}`. a_t: the message's first native tool call; later tool calls are removed at `message_end`, before `pi` runs tools (`src/stateboundary/step.ts`) |
 | ⊕, validation (Eq. 4, §7) | before a_t runs, `src/agentstate` checks ΔΣ_t against the schema, merges it, and checks the merged Σ against the byte cap; `src/backend` stores Σ |
-| rollback, retry (§7) | a malformed ΔΣ_t or an over-cap merged Σ leaves Σ unchanged, a_t does not run, and the error is O_{t+1} |
+| rollback, retry (§7) | a malformed ΔΣ_t or an over-cap merged Σ leaves Σ unchanged; `tool_call` blocks a_t, and the error is its result, O_{t+1} |
 | no history (§3) | `session_before_compact` cancels `pi`'s compaction |
 
 ## Deviations
 
 | Deviation | Reason |
 | --- | --- |
-| a_t is issued through `pi`'s native tool calling, not as the `action` string in the JSON block (App. A.4) | `pi` validates arguments and runs tools only for native tool calls |
+| ΔΣ_t is a fenced `state_patch` block in the message text and a_t a native tool call, not one JSON object with `state_patch` and `action` (App. A.4) | Default without measurement. The alternative is a single `step` tool with required `state_patch` and `action` (`{tool, args}`) arguments, the App. A.4 format. The share of outputs with a valid patch and exactly one action was not measured for either form: Qwen 4 35B-A3B (`astera/qwen4-35b-a3b`) was unreachable from the build environment |
+| a message without a `state_patch` block applies `{}`; App. A.4 requires one in every reply | the reference does the same (core:86-88) |
+| a malformed ΔΣ_t in a message without a tool call is logged and not retried (§7) | `pi` ends the run after a message without a tool call |
 
 ## Claims
 

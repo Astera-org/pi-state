@@ -102,7 +102,7 @@ export function validateSchema(schema) {
         const field = schema.keys[name];
         const descBytes = byteLength(field.desc ?? "");
         if (descBytes > MAX_DESC_BYTES) {
-            throw schemaError(`key ${quote(name)} describes itself in ${descBytes} bytes, over the ${MAX_DESC_BYTES}-byte ceiling — the prose ships in every request's tool schema, so it is a clause and not a second prompt`);
+            throw schemaError(`key ${quote(name)} describes itself in ${descBytes} bytes, over the ${MAX_DESC_BYTES}-byte ceiling — the prose ships in every request's patch schema, so it is a clause and not a second prompt`);
         }
         switch (field.type) {
             case Kind.String:

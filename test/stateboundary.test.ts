@@ -3,16 +3,7 @@
 
 import { describe, expect, test } from "vitest";
 import { boundaryMessages, segmentCycles, sigmaMessage } from "../src/stateboundary/stateboundary.js";
-import { sigmaFromResult, stateWindowPreamble } from "../src/stateboundary/statewindow.js";
-
-/**
- * A successful state_commit payload as an MCP-backed `state_commit` tool renders it:
- * compact, numeric `version`, the committed document under `doc`, transport beside them.
- */
-const commitText = (version: number | string, doc: string) =>
-	`{"doc":${doc},"maxStateBytes":4096,"updatedAt":"2026-09-16T00:00:00Z","version":${version}}`;
-
-const sigmaOf = (version: number | string, doc: string) => sigmaFromResult({ text: commitText(version, doc) })!;
+import { STATE_WINDOW_PREAMBLE } from "../src/stateboundary/statewindow.js";
 
 const user = (text: string) => ({ role: "user", content: text, timestamp: 1 });
 const callsMsg = (...ids: string[]) => ({
@@ -126,21 +117,12 @@ describe("the pi-native adapter refuses every unpairable shape", () => {
 });
 
 describe("sigmaMessage", () => {
-	test("carries the committed document's OWN BYTES, never a reserialization", () => {
+	test("carries Σ's own bytes, never a reserialization", () => {
 		// 9999999999999999 becomes 10000000000000000 through JSON.parse/stringify.
 		const doc = '{"cursor":9999999999999999,"ratio":0.30000000000000004441}';
-		const m = sigmaMessage(sigmaOf(7, doc), 123);
+		const m = sigmaMessage(doc, 123);
 		expect(m.role).toBe("user");
-		expect(m.content).toBe(stateWindowPreamble("7") + doc);
-		expect(m.content, "the arbitrary-precision integer was rewritten").toContain("9999999999999999");
-		expect(m.content, "the high-precision float was rewritten").toContain("0.30000000000000004441");
-	});
-
-	test("quotes the version back as its own bytes, so a CAS token survives a JavaScript number", () => {
-		const m = sigmaMessage(sigmaOf("9007199254740993", "{}"), 1);
-		expect((m.content as string).includes("version 9007199254740993"), (m.content as string).slice(0, 120)).toBe(
-			true,
-		);
+		expect(m.content).toBe(STATE_WINDOW_PREAMBLE + doc);
 	});
 });
 
@@ -148,7 +130,7 @@ describe("boundaryMessages", () => {
 	const doc = '{"step":3}';
 
 	test("at N=0 returns Σ alone", () => {
-		const plan = boundaryMessages(sigmaOf(1, doc), 0, conversation(3), 1);
+		const plan = boundaryMessages(doc, 0, conversation(3), 1);
 		expect(plan.messages.length).toBe(1);
 		expect(plan.messages[0]!.role).toBe("user");
 		expect(plan.narrowed).toBeUndefined();
@@ -156,24 +138,24 @@ describe("boundaryMessages", () => {
 
 	test("keeps Σ, the newest user turn and the last N complete cycles", () => {
 		const held = conversation(4);
-		const plan = boundaryMessages(sigmaOf(1, doc), 2, held, 1);
+		const plan = boundaryMessages(doc, 2, held, 1);
 		expect(plan.messages.slice(1)).toEqual([held[0], ...held.slice(5)]);
 	});
 
 	test("keeps everything when the conversation holds fewer than N cycles", () => {
 		const held = conversation(1);
-		const plan = boundaryMessages(sigmaOf(1, doc), 4, held, 1);
+		const plan = boundaryMessages(doc, 4, held, 1);
 		expect(plan.messages.length).toBe(1 + held.length);
 	});
 
 	test("puts Σ first", () => {
-		const plan = boundaryMessages(sigmaOf(5, doc), 2, conversation(1), 1);
-		expect((plan.messages[0]!.content as string).startsWith(stateWindowPreamble("5"))).toBe(true);
+		const plan = boundaryMessages(doc, 2, conversation(1), 1);
+		expect((plan.messages[0]!.content as string).startsWith(STATE_WINDOW_PREAMBLE)).toBe(true);
 	});
 
 	test("keeps the messages as pi's own objects, by reference", () => {
 		const held = conversation(2);
-		const plan = boundaryMessages(sigmaOf(1, doc), 1, held, 1);
+		const plan = boundaryMessages(doc, 1, held, 1);
 		for (const m of plan.messages.slice(1)) {
 			expect(
 				held.includes(m as Record<string, unknown>),
@@ -184,7 +166,7 @@ describe("boundaryMessages", () => {
 
 	test("falls back to Σ ALONE when the conversation cannot be segmented, and says why", () => {
 		const held = [user("go"), toolRes("orphan")];
-		const plan = boundaryMessages(sigmaOf(1, doc), 4, held, 1);
+		const plan = boundaryMessages(doc, 4, held, 1);
 		expect(plan.messages.length).toBe(1);
 		expect(plan.narrowed).toMatch(/answers no tool call/);
 	});

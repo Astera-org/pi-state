@@ -1,15 +1,16 @@
-// Paper mode: settings parsing, per-call projection, and commit enforcement, driven
-// through the handlers `installPaperMode` registers on a fake `pi`.
+// Paper mode: per-call projection, the contract, and the step (ΔΣ_t applied before a_t runs),
+// driven through the handlers `installPaperMode` registers on a fake `pi` over an in-memory store.
 
-import { beforeEach, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
+import { type DocObject, marshal, merge, parsePatch, type Schema } from "../src/agentstate/index.js";
 import {
 	installPaperMode,
-	PAPER_COMMIT_REQUIRED_REASON,
 	PAPER_CONTRACT,
+	PATCH_REJECTED,
+	type PaperStore,
 	paperMessages,
-	paperSetting,
 } from "../src/stateboundary/paper.js";
-import { resetStateCommitCache, sigmaFromResult, stateWindowPreamble } from "../src/stateboundary/statewindow.js";
+import { STATE_WINDOW_PREAMBLE } from "../src/stateboundary/statewindow.js";
 
 const user = (text: string) => ({ role: "user", content: text, timestamp: 1 });
 const callsMsg = (...calls: Array<[id: string, name: string]>) => ({
@@ -33,77 +34,72 @@ const conversation = (cycles: number) => {
 	return out;
 };
 
-const committed = { text: '{"ok":true,"version":3,"doc":{"step":3}}' };
-const sigma = sigmaFromResult(committed);
+const sigma = '{"step":3}';
+
+/** An assistant message: `text`, then one tool call per id. */
+const reply = (text: string, ids: string[] = [], over: Record<string, unknown> = {}) => ({
+	role: "assistant",
+	content: [{ type: "text", text }, ...ids.map((id) => ({ type: "toolCall", id, name: "read", arguments: {} }))],
+	stopReason: ids.length > 0 ? "toolUse" : "stop",
+	timestamp: 1,
+	...over,
+});
+const patchBlock = (patch: string) => `Next step.\n\n\`\`\`state_patch\n${patch}\n\`\`\``;
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
-function install(options: Parameters<typeof paperSetting>[0] = {}, latest: typeof committed | null = committed) {
+/** Σ in memory, validated and merged by agentstate under a 64-byte cap. */
+function memoryStore() {
+	const schema: Schema = { maxStateBytes: 64, keys: { objective: { type: "string" }, step: { type: "number" } } };
+	let doc: DocObject = parsePatch(sigma);
+	const store: PaperStore = {
+		read: async () => marshal(doc),
+		apply: async (_ctx, patch) => {
+			doc = merge(doc, parsePatch(patch), schema);
+		},
+		schema: () => "SCHEMA",
+	};
+	return { store, sigma: () => marshal(doc) };
+}
+
+function install(cycles = 1) {
 	const handlers = new Map<string, Handler>();
 	const logs: string[] = [];
-	const config = paperSetting(options);
-	if ("condition" in config) throw new Error(config.reason);
-	installPaperMode({ on: (event, handler) => handlers.set(event, handler) }, config, {
-		sigma: () => latest,
+	const memory = memoryStore();
+	installPaperMode({ on: (event, handler) => handlers.set(event, handler) }, { cycles }, memory.store, {
 		now: () => 7,
 		log: (m) => logs.push(m),
 	});
-	const call = (event: string, payload: unknown) => handlers.get(event)?.(payload, {});
-	const context = (messages: unknown[]) => (call("context", { messages }) as { messages: unknown[] }).messages;
+	const call = async (event: string, payload: unknown) => handlers.get(event)?.(payload, {});
+	const context = async (messages: unknown[]) =>
+		((await call("context", { messages })) as { messages: unknown[] }).messages;
 	const roles = (messages: unknown[]) => messages.map((m) => (m as { role: string }).role);
-	return { handlers, logs, call, context, roles };
-}
-
-/** Delivers an assistant message with the named tool calls, then the tool_call event for `target`. */
-function toolCallOutcome(h: ReturnType<typeof install>, names: string[], target: string) {
-	h.call("message_end", { message: callsMsg(...names.map((n, i): [string, string] => [`t${i}`, n])) });
-	return h.call("tool_call", { toolName: target, toolCallId: "x", input: {} });
-}
-
-beforeEach(() => resetStateCommitCache());
-
-describe("paperSetting", () => {
-	test("defaults to one trailing cycle and per-message commit enforcement", () => {
-		expect(paperSetting({})).toEqual({ cycles: 1, requireCommit: "every" });
-		expect(paperSetting({ cycles: "", requireCommit: "" })).toEqual({ cycles: 1, requireCommit: "every" });
-	});
-
-	test("accepts zero cycles, explicit cycles, every, off and positive integers", () => {
-		expect(paperSetting({ cycles: "0" })).toMatchObject({ cycles: 0 });
-		expect(paperSetting({ cycles: "3" })).toMatchObject({ cycles: 3 });
-		expect(paperSetting({ requireCommit: "off" })).toMatchObject({ requireCommit: "off" });
-		expect(paperSetting({ requireCommit: "every" })).toMatchObject({ requireCommit: "every" });
-		expect(paperSetting({ requireCommit: "4" })).toMatchObject({ requireCommit: 4 });
-	});
-
-	test("refuses a malformed requireCommit", () => {
-		for (const bad of ["0", "-1", "1.5", "two", " 2", "Every", "9".repeat(20)]) {
-			expect(paperSetting({ requireCommit: bad }), bad).toMatchObject({ condition: "require-commit", fault: true });
+	/** Runs `message` as pi does: `message_end`, then `tool_call` for each tool call left in it. */
+	const step = async (message: ReturnType<typeof reply>) => {
+		const replaced = (await call("message_end", { message })) as { message?: typeof message } | undefined;
+		const final = replaced?.message ?? message;
+		const outcomes: Record<string, unknown> = {};
+		for (const block of final.content) {
+			if (block.type !== "toolCall") continue;
+			const id = (block as { id: string }).id;
+			outcomes[id] = await call("tool_call", { toolName: "read", toolCallId: id, input: {} });
 		}
-	});
-
-	test("refuses a malformed cycle count and honors the kill switch", () => {
-		expect(paperSetting({ cycles: "21" })).toMatchObject({ condition: "cycles" });
-		expect(paperSetting({ killSwitch: "off" })).toMatchObject({ condition: "kill-switch", fault: false });
-	});
-});
+		return { final, outcomes };
+	};
+	return { handlers, logs, call, context, roles, step, sigma: memory.sigma };
+}
 
 describe("paperMessages", () => {
 	test("returns Σ, the newest user turn and the last N complete cycles", () => {
 		const out = paperMessages(sigma, 2, conversation(4), 1).messages;
 		expect(out.map((m) => m.role)).toEqual(["user", "user", "assistant", "toolResult", "assistant", "toolResult"]);
-		expect((out[0]!.content as string).startsWith(stateWindowPreamble("3"))).toBe(true);
+		expect(out[0]!.content).toBe(`${STATE_WINDOW_PREAMBLE}{"step":3}`);
 	});
 
 	test("with N=0 returns Σ and the newest user turn only", () => {
 		const out = paperMessages(sigma, 0, conversation(3), 1).messages;
 		expect(out.map((m) => m.role)).toEqual(["user", "user"]);
 		expect(out[1]).toMatchObject({ content: "go" });
-	});
-
-	test("returns `{}` at version 0 when no state was committed", () => {
-		const out = paperMessages(null, 1, conversation(1), 1).messages;
-		expect(out[0]!.content).toBe(`${stateWindowPreamble("0")}{}`);
 	});
 
 	test("selects the newest of several user turns", () => {
@@ -133,139 +129,131 @@ describe("paperMessages", () => {
 });
 
 describe("installPaperMode: context", () => {
-	test("projects on every call, with and without a commit in the current turn", () => {
-		const h = install({ cycles: "1" });
-		const withoutCommit = conversation(3);
-		expect(h.roles(h.context(withoutCommit))).toEqual(["user", "user", "assistant", "toolResult"]);
-
-		const withCommit = [
-			...conversation(2),
-			callsMsg(["k", "state_commit"], ["r", "read"]),
-			toolRes("k"),
-			toolRes("r"),
-		];
-		const out = h.context(withCommit);
-		expect(h.roles(out)).toEqual(["user", "user", "assistant", "toolResult", "toolResult"]);
-		expect(out.at(-1)).toBe(withCommit.at(-1));
+	test("projects Σ from the store, the user turn and the trailing cycles", async () => {
+		const h = install(1);
+		const out = await h.context(conversation(3));
+		expect(h.roles(out)).toEqual(["user", "user", "assistant", "toolResult"]);
+		expect((out[0] as { content: string }).content).toBe(STATE_WINDOW_PREAMBLE + sigma);
 	});
 
-	test("keeps only Σ and the user turn at N=0", () => {
-		const h = install({ cycles: "0" });
-		expect(h.roles(h.context(conversation(3)))).toEqual(["user", "user"]);
+	test("keeps only Σ and the user turn at N=0", async () => {
+		const h = install(0);
+		expect(h.roles(await h.context(conversation(3)))).toEqual(["user", "user"]);
 	});
 
-	test("shows `{}` at version 0 before any commit", () => {
-		const h = install({}, null);
-		const out = h.context(conversation(1)) as Array<{ content: string }>;
-		expect(out[0]!.content).toBe(`${stateWindowPreamble("0")}{}`);
-	});
-
-	test("falls back to Σ and the user turn on an unpairable tail and logs the reason", () => {
-		const h = install({ cycles: "2" });
-		const out = h.context([user("go"), callsMsg(["a", "read"])]);
+	test("falls back to Σ and the user turn on an unpairable tail and logs the reason", async () => {
+		const h = install(2);
+		const out = await h.context([user("go"), callsMsg(["a", "read"])]);
 		expect(h.roles(out)).toEqual(["user", "user"]);
 		expect(h.logs.length).toBe(1);
 	});
 });
 
 describe("installPaperMode: system prompt", () => {
-	test("appends the contract to the current system prompt", () => {
+	test("appends the contract and the store's schema text to the current system prompt", async () => {
 		const h = install();
-		const out = h.call("before_agent_start", { systemPrompt: "base prompt" }) as { systemPrompt: string };
-		expect(out.systemPrompt).toBe(`base prompt\n\n${PAPER_CONTRACT}`);
-		expect(PAPER_CONTRACT).toContain("state_commit");
+		const out = (await h.call("before_agent_start", { systemPrompt: "base prompt" })) as { systemPrompt: string };
+		expect(out.systemPrompt).toBe(`base prompt\n\n${PAPER_CONTRACT}\n\nSCHEMA`);
+		expect(PAPER_CONTRACT).toContain("```state_patch");
 	});
 });
 
-describe("installPaperMode: commit enforcement", () => {
-	test("every: blocks a lone non-commit call with the reason", () => {
-		const h = install({ requireCommit: "every" });
-		expect(toolCallOutcome(h, ["read"], "read")).toEqual({ block: true, reason: PAPER_COMMIT_REQUIRED_REASON });
-		expect(PAPER_COMMIT_REQUIRED_REASON).toBe("include a state_commit call in the same message as this action");
-	});
-
-	test("every: allows a call alongside a state_commit and the state_commit itself", () => {
-		const h = install({ requireCommit: "every" });
-		h.call("message_end", { message: callsMsg(["a", "state_commit"], ["b", "read"]) });
-		expect(h.call("tool_call", { toolName: "read" })).toBeUndefined();
-		expect(h.call("tool_call", { toolName: "state_commit" })).toBeUndefined();
-	});
-
-	test("every: accepts the MCP-prefixed state_commit name as a commit", () => {
+describe("installPaperMode: step", () => {
+	test("a valid patch is merged into Σ and the action runs", async () => {
 		const h = install();
-		expect(toolCallOutcome(h, ["mcp__sproot__state_commit", "read"], "read")).toBeUndefined();
+		const { final, outcomes } = await h.step(reply(patchBlock('{"objective":"ship it"}'), ["a"]));
+		expect(h.sigma()).toBe('{"objective":"ship it","step":3}');
+		expect(outcomes).toEqual({ a: undefined });
+		expect(final.content).toEqual([
+			{ type: "text", text: "Next step." },
+			{ type: "toolCall", id: "a", name: "read", arguments: {} },
+		]);
 	});
 
-	test("every: judges each assistant message by its own calls", () => {
+	test("{} leaves Σ unchanged and the action runs", async () => {
 		const h = install();
-		expect(toolCallOutcome(h, ["state_commit", "read"], "read")).toBeUndefined();
-		expect(toolCallOutcome(h, ["read"], "read")).toMatchObject({ block: true });
+		expect((await h.step(reply(patchBlock("{}"), ["a"]))).outcomes).toEqual({ a: undefined });
+		expect(h.sigma()).toBe(sigma);
 	});
 
-	test("every: ignores assistant messages that carry no tool calls", () => {
+	test("a reply without a patch block is {}", async () => {
 		const h = install();
-		h.call("message_end", { message: callsMsg(["a", "state_commit"], ["b", "read"]) });
-		h.call("message_end", { message: { role: "assistant", content: [{ type: "text", text: "hi" }] } });
-		h.call("message_end", { message: user("hello") });
-		expect(h.call("tool_call", { toolName: "read" })).toBeUndefined();
+		const message = reply("Next step.", ["a"]);
+		const { final, outcomes } = await h.step(message);
+		expect(outcomes).toEqual({ a: undefined });
+		expect(final).toBe(message);
+		expect(h.sigma()).toBe(sigma);
 	});
 
-	test("every: allows a lone state_get, including the MCP-prefixed name", () => {
-		const h = install({ requireCommit: "every" });
-		expect(toolCallOutcome(h, ["read"], "read")).toMatchObject({ block: true });
-		expect(toolCallOutcome(h, ["state_get"], "state_get")).toBeUndefined();
-		expect(toolCallOutcome(h, ["mcp__sproot__state_get"], "mcp__sproot__state_get")).toBeUndefined();
+	test("an invalid patch leaves Σ unchanged and blocks the action with the error", async () => {
+		const cases: Array<[patch: string, error: RegExp]> = [
+			['{"nope":"x"}', /not declared/],
+			['{"step":"three"}', /declared number/],
+			[`{"objective":"${"x".repeat(64)}"}`, /bytes/],
+			['{"objective":', /./],
+			['["objective"]', /must be a JSON object/],
+		];
+		for (const [patch, error] of cases) {
+			const h = install();
+			const { outcomes } = await h.step(reply(patchBlock(patch), ["a"]));
+			const outcome = outcomes.a as { block: boolean; reason: string };
+			expect(outcome.block, patch).toBe(true);
+			expect(outcome.reason.startsWith(`${PATCH_REJECTED}: `), patch).toBe(true);
+			expect(outcome.reason, patch).toMatch(error);
+			expect(h.sigma(), patch).toBe(sigma);
+		}
 	});
 
-	test("every: a non-state call alongside state_get without a state_commit is blocked", () => {
-		const h = install({ requireCommit: "every" });
-		h.call("message_end", { message: callsMsg(["a", "state_get"], ["b", "read"]) });
-		expect(h.call("tool_call", { toolName: "state_get" })).toBeUndefined();
-		expect(h.call("tool_call", { toolName: "read" })).toEqual({ block: true, reason: PAPER_COMMIT_REQUIRED_REASON });
+	test("two patch blocks block the action and leave Σ unchanged", async () => {
+		const h = install();
+		const text = `${patchBlock('{"objective":"a"}')}\n${patchBlock('{"objective":"b"}')}`;
+		const { outcomes } = await h.step(reply(text, ["a"]));
+		expect(outcomes.a).toMatchObject({ block: true, reason: expect.stringContaining("2 state_patch blocks") });
+		expect(h.sigma()).toBe(sigma);
 	});
 
-	test("K: a message of only state_get calls leaves the commit-less count unchanged", () => {
-		const h = install({ requireCommit: "3" });
-		expect(toolCallOutcome(h, ["read"], "read")).toBeUndefined();
-		expect(toolCallOutcome(h, ["state_get", "state_get"], "state_get")).toBeUndefined();
-		expect(toolCallOutcome(h, ["state_get"], "state_get")).toBeUndefined();
-		expect(toolCallOutcome(h, ["read"], "read")).toBeUndefined();
-		expect(toolCallOutcome(h, ["read"], "read")).toMatchObject({ block: true });
+	test("only the first of two actions remains, and runs", async () => {
+		const h = install();
+		const { final, outcomes } = await h.step(reply(patchBlock("{}"), ["a", "b"]));
+		expect(outcomes).toEqual({ a: undefined });
+		expect(final.content.filter((b) => b.type === "toolCall")).toHaveLength(1);
 	});
 
-	test("off: never blocks and registers no enforcement handlers", () => {
-		const h = install({ requireCommit: "off" });
-		expect(toolCallOutcome(h, ["read"], "read")).toBeUndefined();
-		expect(h.handlers.has("tool_call")).toBe(false);
-		expect(h.handlers.has("message_end")).toBe(false);
+	test("a rejection blocks only the action of its own message", async () => {
+		const h = install();
+		await h.step(reply(patchBlock('{"nope":1}'), ["a"]));
+		expect(await h.call("tool_call", { toolName: "read", toolCallId: "other", input: {} })).toBeUndefined();
+		expect((await h.step(reply(patchBlock("{}"), ["b"]))).outcomes).toEqual({ b: undefined });
 	});
 
-	test("K: blocks only once K consecutive commit-less messages have occurred", () => {
-		const h = install({ requireCommit: "3" });
-		expect(toolCallOutcome(h, ["read"], "read")).toBeUndefined();
-		expect(toolCallOutcome(h, ["read"], "read")).toBeUndefined();
-		expect(toolCallOutcome(h, ["read"], "read")).toMatchObject({ block: true });
-		expect(toolCallOutcome(h, ["read"], "read")).toMatchObject({ block: true });
+	test("an invalid patch in a reply without an action is logged", async () => {
+		const h = install();
+		await h.step(reply(patchBlock('{"nope":1}')));
+		expect(h.logs).toEqual([expect.stringContaining(PATCH_REJECTED)]);
+		expect(h.sigma()).toBe(sigma);
 	});
 
-	test("K: a state_commit message resets the count", () => {
-		const h = install({ requireCommit: "2" });
-		expect(toolCallOutcome(h, ["read"], "read")).toBeUndefined();
-		expect(toolCallOutcome(h, ["state_commit", "read"], "read")).toBeUndefined();
-		expect(toolCallOutcome(h, ["read"], "read")).toBeUndefined();
-		expect(toolCallOutcome(h, ["read"], "read")).toMatchObject({ block: true });
+	test("a valid patch in a reply without an action is merged", async () => {
+		const h = install();
+		await h.step(reply(patchBlock('{"step":4}')));
+		expect(h.sigma()).toBe('{"step":4}');
 	});
 
-	test("K: allows a call alongside a state_commit even past K", () => {
-		const h = install({ requireCommit: "1" });
-		expect(toolCallOutcome(h, ["read"], "read")).toMatchObject({ block: true });
-		expect(toolCallOutcome(h, ["state_commit", "read"], "read")).toBeUndefined();
+	test("a reply pi does not run (error, aborted, length) applies nothing and is not replaced", async () => {
+		for (const stopReason of ["error", "aborted", "length"]) {
+			const h = install();
+			const result = await h.call("message_end", {
+				message: reply(patchBlock('{"step":4}'), ["a", "b"], { stopReason }),
+			});
+			expect(result, stopReason).toBeUndefined();
+			expect(h.sigma(), stopReason).toBe(sigma);
+		}
 	});
 
-	test("resets the count at the start of a new prompt", () => {
-		const h = install({ requireCommit: "2" });
-		toolCallOutcome(h, ["read"], "read");
-		h.call("before_agent_start", { systemPrompt: "" });
-		expect(toolCallOutcome(h, ["read"], "read")).toBeUndefined();
+	test("ignores messages that are not from the assistant", async () => {
+		const h = install();
+		expect(await h.call("message_end", { message: user(patchBlock('{"step":4}')) })).toBeUndefined();
+		expect(await h.call("message_end", { message: toolRes("a") })).toBeUndefined();
+		expect(h.sigma()).toBe(sigma);
 	});
 });

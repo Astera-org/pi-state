@@ -79,7 +79,7 @@ export interface Field {
 	/** Required (> 0) for a list field, and rejected on every other kind. */
 	maxItems?: number;
 	/** What this key holds. Optional; at most MAX_DESC_BYTES bytes, because it is included
-	 * in every request's `state_commit` schema. */
+	 * in every request's patch schema. */
 	desc?: string;
 }
 
@@ -160,7 +160,7 @@ export function validateSchema(schema: Schema): void {
 		const descBytes = byteLength(field.desc ?? "");
 		if (descBytes > MAX_DESC_BYTES) {
 			throw schemaError(
-				`key ${quote(name)} describes itself in ${descBytes} bytes, over the ${MAX_DESC_BYTES}-byte ceiling — the prose ships in every request's tool schema, so it is a clause and not a second prompt`,
+				`key ${quote(name)} describes itself in ${descBytes} bytes, over the ${MAX_DESC_BYTES}-byte ceiling — the prose ships in every request's patch schema, so it is a clause and not a second prompt`,
 			);
 		}
 		switch (field.type) {
