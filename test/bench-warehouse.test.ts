@@ -1,10 +1,15 @@
 // The Warehouse environment port against the reference implementation's output, its scoring,
-// and the mock policy that answers from the request alone.
+// the `report` tool's one step per assistant message, and the mock policy that answers from the
+// request alone.
 
 import { readFileSync } from "node:fs";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { patchText } from "../bench/mock.js";
-import { accuracy, episode, render } from "../bench/warehouse/env.js";
+import { accuracy, EPISODE_COMPLETE, episode, render } from "../bench/warehouse/env.js";
+import warehouse, { NOT_COUNTED } from "../bench/warehouse/extension.js";
 import { warehousePolicy } from "../bench/warehouse/task.js";
 import { OBSERVATION_HEADING, STATE_HEADING } from "../src/stateboundary/paper.js";
 
@@ -79,5 +84,48 @@ describe("warehousePolicy", () => {
 			text: "",
 			toolCalls: [{ name: "report", arguments: { occupied_count: 0, shipped_total: 1 } }],
 		});
+	});
+});
+
+describe("report tool", () => {
+	test("counts the first report call of an assistant message; the others advance nothing", async () => {
+		const log = join(await mkdtemp(join(tmpdir(), "bench-warehouse-")), "log.jsonl");
+		process.env.PI_BENCH_LOG = log;
+		process.env.PI_BENCH_WAREHOUSE = JSON.stringify({ nShelves: 12, horizon: 2, seed: 42 });
+		let tool: {
+			execute(id: string, params: object): Promise<{ content: Array<{ text: string }>; terminate?: boolean }>;
+		};
+		let onMessageEnd: (event: { message: { role: string; content: unknown[] } }) => undefined;
+		warehouse({
+			registerTool: (t) => {
+				tool = t as typeof tool;
+			},
+			on: (_event, handler) => {
+				onMessageEnd = handler;
+			},
+		});
+		delete process.env.PI_BENCH_LOG;
+		delete process.env.PI_BENCH_WAREHOUSE;
+		const reply = (...ids: string[]) =>
+			onMessageEnd({
+				message: { role: "assistant", content: ids.map((id) => ({ type: "toolCall", id, name: "report" })) },
+			});
+		const run = async (id: string, occupied_count: number) => {
+			const result = await tool.execute(id, { occupied_count, shipped_total: 0 });
+			return [result.content[0]!.text, result.terminate];
+		};
+
+		reply("a", "b");
+		expect(await run("a", 1)).toEqual([render(2, episode(12, 2, 42).events[1]!), false]);
+		expect(await run("b", 1)).toEqual([NOT_COUNTED, false]);
+		reply("c");
+		expect(await run("c", 1)).toEqual([EPISODE_COMPLETE, true]);
+		expect(await run("c", 1)).toEqual([EPISODE_COMPLETE, true]);
+		expect(
+			readFileSync(log, "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => Object.keys(JSON.parse(line))[0]),
+		).toEqual(["report", "uncounted", "report", "uncounted"]);
 	});
 });

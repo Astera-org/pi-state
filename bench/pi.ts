@@ -35,12 +35,19 @@ export interface Tokens {
 }
 
 export interface PiMetrics {
-	/** Assistant messages: one model call each. */
+	/** Assistant messages: one agent model call each. */
 	calls: number;
 	/** Assistant messages that ended with stop reason `error`. */
 	errorCalls: number;
-	/** Compactions that produced a summary; their model calls are not in `calls`. */
+	/** Compactions that produced a summary. */
 	compactions: number;
+	/** Compaction summary requests retried (`summarization_retry_attempt_start`): each is one more
+	 * request beyond those the probe logs. */
+	summaryRetries: number;
+	/** Failed compaction summary requests (`summarization_retry_scheduled`) and failed compactions. */
+	summaryErrors: number;
+	/** Completed assistant messages and compactions without a positive prompt-token count. */
+	missingUsage: number;
 	/** Agent calls and compaction calls together. */
 	tokens: Tokens;
 	wallMs: number;
@@ -58,20 +65,27 @@ interface Usage {
 /** Folds one event-stream record into `metrics`. Returns true for `agent_settled`. */
 export function readEvent(metrics: PiMetrics, record: Record<string, any>): boolean {
 	const add = (usage: Usage | undefined) => {
-		if (usage === undefined) return;
-		const cached = usage.cacheRead ?? 0;
-		const uncached = (usage.input ?? 0) + (usage.cacheWrite ?? 0);
+		const cached = usage?.cacheRead ?? 0;
+		const uncached = (usage?.input ?? 0) + (usage?.cacheWrite ?? 0);
+		if (cached + uncached <= 0) metrics.missingUsage++;
 		metrics.tokens.prompt += cached + uncached;
 		metrics.tokens.uncachedPrompt += uncached;
-		metrics.tokens.output += usage.output ?? 0;
+		metrics.tokens.output += usage?.output ?? 0;
 	};
 	if (record.type === "message_end" && record.message?.role === "assistant") {
 		metrics.calls++;
-		if (record.message.stopReason === "error") metrics.errorCalls++;
-		add(record.message.usage);
-	} else if (record.type === "compaction_end" && record.result !== undefined) {
-		metrics.compactions++;
-		add(record.result.usage);
+		const stop = record.message.stopReason;
+		if (stop === "error") metrics.errorCalls++;
+		if (stop === "error" || stop === "aborted") metrics.tokens.output += record.message.usage?.output ?? 0;
+		else add(record.message.usage);
+	} else if (record.type === "compaction_end") {
+		if (record.result !== undefined) {
+			metrics.compactions++;
+			add(record.result.usage);
+		} else if (!record.aborted) metrics.summaryErrors++;
+	} else if (record.type === "summarization_retry_scheduled") metrics.summaryErrors++;
+	else if (record.type === "summarization_retry_attempt_start" && record.source === "compaction") {
+		metrics.summaryRetries++;
 	}
 	return record.type === "agent_settled";
 }
@@ -81,6 +95,9 @@ export function emptyMetrics(): PiMetrics {
 		calls: 0,
 		errorCalls: 0,
 		compactions: 0,
+		summaryRetries: 0,
+		summaryErrors: 0,
+		missingUsage: 0,
 		tokens: { prompt: 0, uncachedPrompt: 0, output: 0 },
 		wallMs: 0,
 		stop: "",

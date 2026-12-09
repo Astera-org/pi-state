@@ -35,29 +35,27 @@ ported in `warehouse/env.ts`: per seed, the same events and ground truth as the 
 `warehouse/reference.py` regenerates that fixture).
 
 - The system prompt is `## Task` and the reference's `TASK_SPEC`; the first user message is event #1;
-  the only tool is `report {occupied_count, shipped_total}` (`warehouse/extension.ts`). Each executed
-  `report` call is one step: its result is the next event, and the T-th call ends the run.
+  the only tool is `report {occupied_count, shipped_total}` (`warehouse/extension.ts`). The first
+  `report` call of each assistant message is one step: its result is the next event, and the T-th
+  ends the run. Any other `report` call of that message advances nothing and returns an error, in
+  both arms, so no event is reported before the model has seen it (`uncountedReports` in
+  `check.json`).
 - pi-state's schema: `occupied_shelves` (list, at most the shelf count), `occupied_count`,
   `shipped_total`, `last_event` (numbers).
 - Accuracy: the share of the T events whose report matches both totals.
 - Defaults: T = 10, 25, 50, 100, 200; seeds 42–46; 12 shelves (the reference's default).
 
-Differences from the reference:
-
-| Reference | Here | Reason |
-| --- | --- | --- |
-| the action is JSON in the reply text; each event's text names that format | the action is a native `report` call; each event's text names the tool | `pi` actions are tool calls |
-| a reply without an action is a no-op step; the episode continues | a reply without a tool call ends the run; the events left count as wrong | `pi` ends a run on a reply without a tool call |
-| event #1 is O_0 | event #1 is the user message: part of P in the pi-state arm, so every call shows it | pi-state's P holds the newest user message |
-| the prompt is the reference's system prompt and the observation | `pi`'s prompt assembly with the custom system prompt | both arms run `pi` |
+Deviations from Table 1 and the reference, with reasons: docs/paper.md, under Claims.
 
 ### `bugfix` (long coding task)
 
-A Node.js project of 20 modules (`coding/bugfix.ts`), each with one planted bug and a test file;
-the agent fixes `src/` until `node --test` passes. The context window is capped at 64,000 tokens in
-the run's `models.json` (`--context-window`), so the `compaction` arm compacts. The check restores
-the original tests and runs each module's; accuracy is the share of modules whose tests pass,
-success is all 20.
+A Node.js project of 20 modules (`coding/bugfix.ts`), each with one planted bug and one test per
+assertion (45 tests; 25 fail as planted, and `node --test` prints about 24,000 characters); the agent
+fixes `src/` until `node --test` passes. The context window is capped at 64,000 tokens in the run's
+`models.json` (`--context-window`). Running the suite after each fix exceeds the cap: the mock,
+which does so, makes the `compaction` arm compact twice. A `compaction` run that does not compact is
+excluded (see Validity). The check restores the original tests and runs each module's; accuracy is
+the share of modules whose tests pass, success is all 20.
 
 ### `transcript` (short coding task)
 
@@ -80,40 +78,51 @@ node bench/run.ts report
 ```
 
 Common options: `--model` (`provider/id`), `--thinking`, `--pi`, `--agent-dir`, `--out` (default
-`bench/out`), `--arms pi-state,compaction`, `--repeats`, `--jobs` (runs in parallel), `--mock`.
+`bench/out`), `--arms pi-state,compaction`, `--repeats`, `--jobs` (runs in parallel), `--mock`,
+`--mock-status` (the HTTP status of every mock response, default 200).
 
 Each run appends one record to `<out>/runs.jsonl` and keeps a directory under `<out>/runs/` with
 `pi`'s event stream (without `message_update` records), its session, the probe log, stderr and
-`check.json`. `report` prints one table per task, averaged per model, T and arm, and one verdict
-per claim.
+`check.json` (and the mock's request counts, `mock.json`). `report` prints one table per task, the
+mean over valid runs per model, effort, context window, T and arm, and one verdict per claim for
+the `--model`, `--thinking`, `--shelves`, `--context-window` and `--seeds` given.
 
 Per-run limits: Warehouse (5 + 3T) minutes and 3T + 10 model calls; `bugfix` 180 minutes and 500
-calls; `transcript` 120 minutes and 500 calls. `Stops` records `settled`, `timeout`, `max_calls`
-or `exit <code>`.
+calls; `transcript` 120 minutes and 500 calls. `stop` records `settled`, `timeout`, `max_calls` or
+`exit <code>`.
 
 ## Metrics
 
 | Metric | Definition |
 | --- | --- |
-| Calls | assistant messages, one model call each; compaction calls are not counted here |
+| Calls | model requests: assistant messages, and compaction summary requests |
+| Summary calls | compaction summary requests: per compaction, one, or two for a split turn with earlier history, from its preparation (`extensions/probe.ts`; `pi`'s provider hooks do not fire for them), plus `summarization_retry_attempt_start` events |
 | Compactions | `compaction_end` events with a result |
 | Prompt tokens | provider-reported `input + cacheRead + cacheWrite`, over agent and compaction calls |
 | Uncached prompt tokens | `input + cacheWrite` |
 | Output tokens | provider-reported `output`, reasoning included |
-| Mean prompt chars | per call, the characters of the messages sent (system prompt, text, thinking, tool-call names and arguments, tool results), without tool declarations (`extensions/probe.ts`) |
+| Mean prompt chars | per agent call, the characters of the messages sent (system prompt, text, thinking, tool-call names and arguments, tool results), without tool declarations (`extensions/probe.ts`) |
 | Wall time | from starting `pi` to its exit |
+
+## Validity
+
+A run counts only when every model request succeeded (no assistant message with stop reason
+`error`, no failed summary request), every completed call and compaction reported prompt tokens,
+`pi` settled or reached the call limit, and, for `bugfix`'s `compaction` arm, `pi` compacted.
+Tables average valid runs and list the others under `Excluded`.
 
 ## Claims
 
-`report` judges docs/paper.md's Table 1 claims from Warehouse runs of the `--model` with both arms
-at every T; with any missing, a claim is "not tested". The paper measured Gemini-3-Flash against
-several baselines; here the baseline is `pi`'s compaction.
+`report` judges docs/paper.md's Table 1 claims from valid Warehouse runs of one model, effort, shelf
+count and context window, only when both arms have a valid run for each of at least 5 seeds at
+every T; otherwise every Table 1 claim is "not tested". Runs of the mock are never judged. Each
+claim is compared with its figures as docs/paper.md states them:
 
 | Claim | Reproduced when |
 | --- | --- |
 | accuracy ≥ every baseline at every T | `pi-state` mean accuracy ≥ `compaction` mean accuracy at each T |
-| mean prompt 1,736–1,905 chars at every T | `pi-state`'s per-T mean prompt chars have a max/min ratio ≤ 1905/1736 |
-| fewer total tokens at T = 200 | `pi-state` mean prompt + output tokens < `compaction`'s at T = 200 |
+| mean prompt 1,736–1,905 chars at every T | `pi-state` mean prompt chars within 1,736–1,905 at each T |
+| 122,384 total tokens vs ≥ 2,608,755 at T = 200 | at T = 200, mean prompt + output tokens ≤ 122,384 for `pi-state` and ≥ 2,608,755 for `compaction` |
 
 Table 4 (InterCode CTF, τ-Bench) is not part of this harness.
 
@@ -121,7 +130,7 @@ Table 4 (InterCode CTF, τ-Bench) is not part of this harness.
 
 `--mock` runs against `mock.ts`, an OpenAI-compatible streaming endpoint started per run that
 answers from a scripted policy: Warehouse reports computed from what the request shows (Σ and the
-events after Σ's `last_event`), one `edit` per remaining bug then `node --test`, and one `git grep`
-for `transcript`. Its token counts are estimates (request characters / 4). It checks the harness,
+events after Σ's `last_event`); `node --test`, then one `edit` per failing run until a run passes;
+and one `git grep` for `transcript`. Requests without tools (compaction summaries) get a fixed text. Its token counts are estimates (request characters / 4). It checks the harness,
 not a model; `report --mock` prints no claims. `test/bench-smoke.test.ts` runs it when `pi` is on
 `PATH`.

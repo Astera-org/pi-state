@@ -1,14 +1,16 @@
-// The harness's metrics, agent directory, probe, bugfix fixture and check, and report.
+// The harness's metrics, agent directory, probe, coding-task checks, and report.
 
+import { execFileSync } from "node:child_process";
 import { lstat, mkdtemp, readFile, readlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { capContextWindow, makeAgentDir } from "../bench/agentdir.js";
 import { bugfixPolicy, checkBugfix, setupBugfix } from "../bench/coding/bugfix.js";
+import { countReferences } from "../bench/coding/transcript.js";
 import { messageChars } from "../bench/extensions/probe.js";
 import { emptyMetrics, readEvent } from "../bench/pi.js";
-import { claims, HORIZONS, type RunRecord, tables } from "../bench/report.js";
+import { type ClaimConfig, claims, HORIZONS, invalid, type RunRecord, tables } from "../bench/report.js";
 
 const usage = (input: number, cacheRead: number, cacheWrite: number, output: number) => ({
 	input,
@@ -18,22 +20,29 @@ const usage = (input: number, cacheRead: number, cacheWrite: number, output: num
 });
 
 describe("readEvent", () => {
-	test("sums assistant and compaction usage; counts calls, error calls and compactions", () => {
+	test("sums assistant and compaction usage; counts calls, failures, retries and missing usage", () => {
 		const metrics = emptyMetrics();
 		const records = [
 			{ type: "message_end", message: { role: "user", usage: usage(9, 9, 9, 9) } },
 			{ type: "message_end", message: { role: "assistant", stopReason: "toolUse", usage: usage(100, 900, 0, 50) } },
 			{ type: "message_end", message: { role: "assistant", stopReason: "error", usage: usage(0, 0, 0, 0) } },
+			{ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: usage(0, 0, 0, 3) } },
+			{ type: "summarization_retry_scheduled", attempt: 1 },
+			{ type: "summarization_retry_attempt_start", source: "compaction" },
 			{ type: "compaction_end", result: { usage: usage(40, 0, 10, 5) } },
 			{ type: "compaction_end", aborted: true },
+			{ type: "compaction_end", aborted: false, errorMessage: "401" },
 		];
 		for (const record of records) expect(readEvent(metrics, record)).toBe(false);
 		expect(readEvent(metrics, { type: "agent_settled" })).toBe(true);
 		expect(metrics).toMatchObject({
-			calls: 2,
+			calls: 3,
 			errorCalls: 1,
 			compactions: 1,
-			tokens: { prompt: 1050, uncachedPrompt: 150, output: 55 },
+			summaryRetries: 1,
+			summaryErrors: 2,
+			missingUsage: 1,
+			tokens: { prompt: 1050, uncachedPrompt: 150, output: 58 },
 		});
 	});
 });
@@ -95,11 +104,18 @@ describe("bugfix task", () => {
 		expect((await checkBugfix(dir)).fixed).toBe(0);
 	});
 
-	test("the mock policy edits the first module still holding its bug", async () => {
+	test("the mock policy runs the suite, fixes the first failing module after a failing run, and stops after a passing one", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "bench-bugfix-"));
 		await setupBugfix(dir);
-		const reply = bugfixPolicy(dir)([{ role: "user", content: "fix" }]);
-		expect(reply.toolCalls).toEqual([
+		const policy = bugfixPolicy(dir);
+		const following = (content: string) =>
+			policy([
+				{ role: "user", content: "fix" },
+				{ role: "tool", content },
+			]);
+		expect(policy([{ role: "user", content: "fix" }]).toolCalls?.[0]?.name).toBe("bash");
+		expect(following("Edited src/x.js").toolCalls?.[0]?.name).toBe("bash");
+		expect(following("# tests 45\n# pass 20\n# fail 25").toolCalls).toEqual([
 			{
 				name: "edit",
 				arguments: {
@@ -108,52 +124,138 @@ describe("bugfix task", () => {
 				},
 			},
 		]);
+		expect(following("# tests 45\n# pass 45\n# fail 0")).toEqual({ text: "\nAll tests pass." });
+	});
+});
+
+describe("transcript check", () => {
+	const repo = async () => {
+		const dir = await mkdtemp(join(tmpdir(), "bench-transcript-"));
+		execFileSync("git", ["init", "--quiet"], { cwd: dir });
+		return dir;
+	};
+
+	test("counts tracked and untracked lines, however large the output", async () => {
+		const dir = await repo();
+		await writeFile(join(dir, "a.ts"), "replaceTranscript\nother\nreplaceTranscript\n");
+		execFileSync("git", ["add", "a.ts"], { cwd: dir });
+		await writeFile(join(dir, "big.txt"), "pi.replaceTranscript(x);\n".repeat(200_000));
+		expect(await countReferences(dir)).toBe(200_002);
+	});
+
+	test("is zero only when git grep finds nothing", async () => {
+		const dir = await repo();
+		await writeFile(join(dir, "a.ts"), "other\n");
+		expect(await countReferences(dir)).toBe(0);
+		await expect(countReferences(await mkdtemp(join(tmpdir(), "bench-not-a-repo-")))).rejects.toThrow();
 	});
 });
 
 describe("report", () => {
-	const record = (arm: RunRecord["arm"], horizon: number, accuracy: number, chars: number, tokens: number) =>
-		({
-			task: "warehouse",
-			arm,
-			model: "m",
-			thinking: "xhigh",
-			params: { horizon, seed: 42 },
-			accuracy,
-			success: null,
-			calls: horizon,
-			errorCalls: 0,
-			compactions: 0,
-			promptTokens: tokens,
-			uncachedPromptTokens: tokens,
-			outputTokens: 0,
-			meanPromptChars: chars,
-			wallMs: 61_000,
-			stop: "settled",
-			dir: "",
-		}) satisfies RunRecord;
+	const SEEDS = [42, 43, 44, 45, 46];
+	const config: ClaimConfig = { model: "m", thinking: "xhigh", shelves: 12, contextWindow: null, seeds: SEEDS };
+	const record = (
+		over: Partial<RunRecord> & { arm: RunRecord["arm"]; params: Record<string, number> },
+	): RunRecord => ({
+		task: "warehouse",
+		model: "m",
+		thinking: "xhigh",
+		contextWindow: null,
+		accuracy: 1,
+		success: null,
+		calls: 10,
+		summaryCalls: 0,
+		errorCalls: 0,
+		missingUsage: 0,
+		compactions: 0,
+		promptTokens: 100,
+		uncachedPromptTokens: 100,
+		outputTokens: 0,
+		meanPromptChars: 1800,
+		wallMs: 61_000,
+		stop: "settled",
+		dir: "",
+		...over,
+	});
+	/** Both arms, every horizon, every seed; `value` sets each run's fields. */
+	const complete = (value: (arm: RunRecord["arm"], t: number) => Partial<RunRecord>) =>
+		HORIZONS.flatMap((t) =>
+			(["pi-state", "compaction"] as const).flatMap((arm) =>
+				SEEDS.map((seed) => record({ arm, params: { horizon: t, seed, shelves: 12 }, ...value(arm, t) })),
+			),
+		);
 
-	test("tables hold one row per model, horizon and arm", () => {
-		const text = tables([record("pi-state", 10, 1, 900, 100), record("pi-state", 10, 0.5, 1100, 300)]);
+	test("a run is invalid when it failed, lacks usage, did not end by itself, or the bugfix baseline did not compact", () => {
+		const base = { arm: "pi-state" as const, params: { horizon: 10, seed: 42, shelves: 12 } };
+		expect(invalid(record(base))).toBeUndefined();
+		expect(invalid(record({ ...base, stop: "max_calls" }))).toBeUndefined();
+		expect(invalid(record({ ...base, stop: "timeout" }))).toBe("stop timeout");
+		expect(invalid(record({ ...base, calls: 0 }))).toBe("no model calls");
+		expect(invalid(record({ ...base, errorCalls: 1 }))).toBe("failed model calls");
+		expect(invalid(record({ ...base, missingUsage: 1 }))).toBe("calls without usage");
+		const bugfix = { task: "bugfix", params: {} };
+		expect(invalid(record({ ...bugfix, arm: "compaction" }))).toBe("no compaction");
+		expect(invalid(record({ ...bugfix, arm: "compaction", compactions: 2 }))).toBeUndefined();
+		expect(invalid(record({ ...bugfix, arm: "pi-state" }))).toBeUndefined();
+	});
+
+	test("tables average valid runs and count the excluded ones by reason", () => {
+		const params = { horizon: 10, seed: 42, shelves: 12 };
+		const text = tables([
+			record({ arm: "pi-state", params, accuracy: 1, meanPromptChars: 900, promptTokens: 100 }),
+			record({ arm: "pi-state", params, accuracy: 0.5, meanPromptChars: 1100, promptTokens: 300 }),
+			record({ arm: "pi-state", params, accuracy: 0, errorCalls: 10 }),
+		]);
 		expect(text).toContain(
-			"| m (xhigh) | 10 | pi-state | 2 | 0.75 | — | 200 | 200 | 0 | 10 | 0.00 | 1,000 | 1m01s | settled ×2 |",
+			"| m (xhigh) | — | 10 | pi-state | 2/3 | 0.75 | — | 200 | 100 | 0 | 10 | 0 | 0.00 | 1,000 | 1m01s | failed model calls ×1 |",
 		);
 	});
 
-	test("every claim is not tested without runs at every horizon for both arms", () => {
-		const lines = claims([record("pi-state", 10, 1, 900, 100)], "m");
+	test("runs whose every request failed leave every claim not tested", () => {
+		const lines = claims(
+			complete(() => ({ accuracy: 0, errorCalls: 10, promptTokens: 0, outputTokens: 0 })),
+			config,
+		);
 		expect(lines).toHaveLength(4);
 		for (const line of lines) expect(line).toContain("not tested");
+		expect(lines[0]).toContain("50 of 50 required runs");
 	});
 
-	test("Table 1 claims are judged from both arms at every horizon", () => {
-		const records = HORIZONS.flatMap((t) => [
-			record("pi-state", t, 0.9, 1800, 1000 * t),
-			record("compaction", t, t === 200 ? 0.95 : 0.8, 5000, 2000 * t),
-		]);
-		const [acc, chars, tokens] = claims(records, "m");
+	test("one seed per arm and horizon leaves the claims not tested", () => {
+		const oneSeed = complete(() => ({})).filter((r) => r.params.seed === 42);
+		expect(claims(oneSeed, config)[0]).toContain("not tested: 40 of 50 required runs");
+		expect(claims(oneSeed, { ...config, seeds: [42] })[0]).toContain("not tested: 1 seeds; Table 1 verdicts need 5");
+	});
+
+	test("runs of another effort, context window, shelf count or of the mock are not judged", () => {
+		const runs = complete(() => ({}));
+		expect(claims(runs, { ...config, thinking: "high" })[0]).toContain("not tested");
+		expect(claims(runs, { ...config, contextWindow: 64000 })[0]).toContain("not tested");
+		expect(claims(runs, { ...config, shelves: 500 })[0]).toContain("not tested");
+		const mock = runs.map((r) => ({ ...r, model: "mock/scripted" }));
+		expect(claims(mock, { ...config, model: "mock/scripted" })[0]).toContain("not tested: the mock is not a model");
+	});
+
+	test("Table 1 claims compare with the figures docs/paper.md states", () => {
+		const [acc, chars, tokens] = claims(
+			complete((arm, t) =>
+				arm === "pi-state"
+					? { accuracy: 0.9, meanPromptChars: 1800, promptTokens: 120_000, outputTokens: 2_000 }
+					: { accuracy: t === 200 ? 0.95 : 0.8, meanPromptChars: 5000, promptTokens: 2_700_000 },
+			),
+			config,
+		);
 		expect(acc).toContain(": not reproduced (");
-		expect(chars).toContain(": reproduced (");
-		expect(tokens).toContain(": reproduced (200,000 vs 400,000)");
+		expect(chars).toContain(": reproduced (pi-state: T=10 1,800;");
+		expect(tokens).toContain(": reproduced (pi-state 122,000 vs compaction 2,700,000)");
+	});
+
+	test("prompt sizes outside 1,736–1,905 chars are not reproduced, however flat across T", () => {
+		const [, chars, tokens] = claims(
+			complete((arm) => (arm === "pi-state" ? { meanPromptChars: 900, promptTokens: 200_000 } : {})),
+			config,
+		);
+		expect(chars).toContain(": not reproduced (pi-state: T=10 900;");
+		expect(tokens).toContain(": not reproduced (pi-state 200,000 vs compaction 100)");
 	});
 });

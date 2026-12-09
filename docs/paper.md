@@ -59,3 +59,14 @@ Measured in [bench/results.md](../bench/results.md).
   at T = 200.
 - Table 4 (Gemini-3-Flash): highest pass rate on InterCode CTF (54.2% vs ≤ 46.4%), τ-Bench Retail
   (58.3% vs ≤ 51.7%) and τ-Bench Airline (32.4% vs ≤ 28.1%), with the fewest total tokens on each.
+
+Deviations of the Warehouse measurement (`bench/`) from Table 1 and the reference's
+`data/warehouse_env.py`:
+
+| Table 1, reference | `bench/` | Reason |
+| --- | --- | --- |
+| event #1 is O_0, shown once (core:205) | event #1 is the run's first user message, which P holds, so every pi-state prompt repeats it | `pi` starts a run from a user message, and O_t is the outcome of an assistant message (pi mapping) |
+| the action is JSON in the reply text (core:63-94); each event's text names that format | the action is a native `report` tool call; each event's text names the tool | a_t is a native tool call (pi mapping) |
+| a reply without an action is a no-op step and the episode continues (core:63-94) | a reply without a tool call ends the run; the events left count as wrong | a message without a tool call is the final step (pi mapping) |
+| Gemini-3-Flash against other memory strategies | Qwen 4 35B-A3B at `xhigh` effort, against `pi`'s compaction | the measurement compares `pi` with and without pi-state |
+| 500 shelves (the reference's README) | 12 shelves | the reference environment's default |

@@ -1,5 +1,7 @@
 // Results tables and claim verdicts from run records.
 
+import { MOCK_MODEL } from "./mock.ts";
+
 export type Arm = "pi-state" | "compaction";
 
 export const ARMS: Arm[] = ["pi-state", "compaction"];
@@ -7,27 +9,50 @@ export const ARMS: Arm[] = ["pi-state", "compaction"];
 /** Table 1's horizons. */
 export const HORIZONS = [10, 25, 50, 100, 200];
 
+/** Seeds per arm and horizon a Table 1 verdict needs. */
+export const MIN_SEEDS = 5;
+
 export interface RunRecord {
 	task: string;
 	arm: Arm;
 	model: string;
 	thinking: string;
+	/** The context window the run's `models.json` capped, or null. */
+	contextWindow: number | null;
 	params: Record<string, number>;
 	/** Warehouse: share of correct reports. Bugfix: share of modules fixed. Transcript: null. */
 	accuracy: number | null;
 	/** Bugfix and transcript: the check passed. Warehouse: null. */
 	success: boolean | null;
+	/** Model requests: agent calls and compaction summary requests. */
 	calls: number;
+	/** The compaction summary requests in `calls`. */
+	summaryCalls: number;
+	/** Requests that failed: agent calls with stop reason `error`, failed summary requests. */
 	errorCalls: number;
+	/** Completed calls and compactions that reported no prompt tokens. */
+	missingUsage: number;
 	compactions: number;
 	promptTokens: number;
 	uncachedPromptTokens: number;
 	outputTokens: number;
-	/** Mean characters of the messages sent per model call (bench/extensions/probe.ts). */
+	/** Mean characters of the messages sent per agent call (bench/extensions/probe.ts). */
 	meanPromptChars: number | null;
 	wallMs: number;
 	stop: string;
 	dir: string;
+}
+
+/** Why a run measures nothing, or undefined for a valid run: every model request succeeded and
+ * reported usage, the run ended by itself or at its call limit, and a `bugfix` run of the
+ * `compaction` arm compacted. */
+export function invalid(r: RunRecord): string | undefined {
+	if (r.stop !== "settled" && r.stop !== "max_calls") return `stop ${r.stop}`;
+	if (r.calls === 0) return "no model calls";
+	if (r.errorCalls > 0) return "failed model calls";
+	if (r.missingUsage > 0) return "calls without usage";
+	if (r.task === "bugfix" && r.arm === "compaction" && r.compactions === 0) return "no compaction";
+	return undefined;
 }
 
 const mean = (values: number[]) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : Number.NaN);
@@ -41,48 +66,51 @@ const numbers = (runs: RunRecord[], value: (r: RunRecord) => number | boolean | 
 		.filter((v) => v !== null)
 		.map(Number);
 
-/** One markdown table per task: per model, horizon (Warehouse) and arm, the mean over runs. */
+/** One markdown table per task: per model, effort, context window, horizon (Warehouse) and arm,
+ * the mean over valid runs; `Excluded` counts the invalid runs by reason. */
 export function tables(records: RunRecord[]): string {
 	const out: string[] = [];
 	for (const task of [...new Set(records.map((r) => r.task))]) {
-		const runs = records.filter((r) => r.task === task);
 		out.push(
 			`### ${task}`,
 			"",
-			"| Model | T | Arm | Runs | Accuracy | Success | Prompt tokens | Uncached prompt tokens | Output tokens | Calls | Compactions | Mean prompt chars | Wall time | Stops |",
-			"| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+			"| Model | Context window | T | Arm | Valid runs | Accuracy | Success | Prompt tokens | Uncached prompt tokens | Output tokens | Calls | Summary calls | Compactions | Mean prompt chars | Wall time | Excluded |",
+			"| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
 		);
 		const groups = new Map<string, RunRecord[]>();
 		const order = (r: RunRecord) => [
 			r.model,
 			r.thinking,
+			String(r.contextWindow ?? 0).padStart(9),
 			String(r.params.horizon ?? 0).padStart(9),
 			ARMS.indexOf(r.arm),
 		];
-		for (const r of [...runs].sort((a, b) => JSON.stringify(order(a)).localeCompare(JSON.stringify(order(b))))) {
+		const runs = records.filter((r) => r.task === task);
+		for (const r of runs.sort((a, b) => JSON.stringify(order(a)).localeCompare(JSON.stringify(order(b))))) {
 			const key = JSON.stringify(order(r));
 			groups.set(key, [...(groups.get(key) ?? []), r]);
 		}
 		for (const group of groups.values()) {
-			const { model, thinking, params, arm } = group[0]!;
-			const stops = [...new Set(group.map((r) => r.stop))].map(
-				(s) => `${s} ×${group.filter((r) => r.stop === s).length}`,
-			);
+			const { model, thinking, contextWindow, params, arm } = group[0]!;
+			const valid = group.filter((r) => invalid(r) === undefined);
+			const reasons = group.flatMap((r) => invalid(r) ?? []);
 			const cells = [
 				`${model} (${thinking})`,
+				contextWindow === null ? "—" : int(contextWindow),
 				params.horizon ?? "—",
 				arm,
-				group.length,
-				fixed(mean(numbers(group, (r) => r.accuracy))),
-				fixed(mean(numbers(group, (r) => r.success))),
-				int(mean(numbers(group, (r) => r.promptTokens))),
-				int(mean(numbers(group, (r) => r.uncachedPromptTokens))),
-				int(mean(numbers(group, (r) => r.outputTokens))),
-				int(mean(numbers(group, (r) => r.calls))),
-				fixed(mean(numbers(group, (r) => r.compactions))),
-				int(mean(numbers(group, (r) => r.meanPromptChars))),
-				duration(mean(numbers(group, (r) => r.wallMs))),
-				stops.join(", "),
+				`${valid.length}/${group.length}`,
+				fixed(mean(numbers(valid, (r) => r.accuracy))),
+				fixed(mean(numbers(valid, (r) => r.success))),
+				int(mean(numbers(valid, (r) => r.promptTokens))),
+				int(mean(numbers(valid, (r) => r.uncachedPromptTokens))),
+				int(mean(numbers(valid, (r) => r.outputTokens))),
+				int(mean(numbers(valid, (r) => r.calls))),
+				int(mean(numbers(valid, (r) => r.summaryCalls))),
+				fixed(mean(numbers(valid, (r) => r.compactions))),
+				int(mean(numbers(valid, (r) => r.meanPromptChars))),
+				duration(mean(numbers(valid, (r) => r.wallMs))),
+				[...new Set(reasons)].map((s) => `${s} ×${reasons.filter((x) => x === s).length}`).join(", "),
 			];
 			out.push(`| ${cells.join(" | ")} |`);
 		}
@@ -91,47 +119,69 @@ export function tables(records: RunRecord[]): string {
 	return out.join("\n");
 }
 
-/** One line per claim in docs/paper.md's Claims, judged from `model`'s Warehouse runs. */
-export function claims(records: RunRecord[], model: string): string[] {
-	const runs = records.filter((r) => r.task === "warehouse" && r.model === model);
-	const at = (arm: Arm, horizon: number) => runs.filter((r) => r.arm === arm && r.params.horizon === horizon);
-	const missing = HORIZONS.flatMap((t) => ARMS.filter((arm) => at(arm, t).length === 0).map((arm) => `${arm} T=${t}`));
-	const untested = `not tested: no ${model} Warehouse runs${runs.length ? ` for ${missing.join(", ")}` : ""}`;
-	const lines: string[] = [];
+/** The Warehouse configuration a verdict is judged for. */
+export interface ClaimConfig {
+	model: string;
+	thinking: string;
+	shelves: number;
+	contextWindow: number | null;
+	/** Seeds every arm and horizon needs; at least MIN_SEEDS. */
+	seeds: number[];
+}
 
+/**
+ * One line per claim in docs/paper.md's Claims. Table 1's claims are judged from the valid
+ * Warehouse runs of `config`, against the figures as docs/paper.md states them, only when both
+ * arms have a valid run for every seed at every horizon; otherwise they are not tested.
+ */
+export function claims(records: RunRecord[], config: ClaimConfig): string[] {
+	const table4 =
+		"Table 4, highest pass rate and fewest tokens on InterCode CTF, τ-Bench Retail and τ-Bench Airline: not tested: these benchmarks are not part of this harness";
+	const titles = [
+		"Table 1, accuracy ≥ every baseline at every T (paper, T = 200: 0.94 vs ≤ 0.88)",
+		"Table 1, mean prompt 1,736–1,905 chars at every T",
+		"Table 1, 122,384 total tokens vs ≥ 2,608,755 at T = 200",
+	];
+	const runs = records.filter(
+		(r) =>
+			r.task === "warehouse" &&
+			r.model === config.model &&
+			r.thinking === config.thinking &&
+			r.contextWindow === config.contextWindow &&
+			r.params.shelves === config.shelves &&
+			invalid(r) === undefined,
+	);
+	const at = (arm: Arm, t: number) =>
+		runs.filter((r) => r.arm === arm && r.params.horizon === t && config.seeds.includes(r.params.seed!));
+	const missing = HORIZONS.flatMap((t) =>
+		ARMS.flatMap((arm) =>
+			config.seeds
+				.filter((seed) => !at(arm, t).some((r) => r.params.seed === seed))
+				.map((seed) => `${arm} T=${t} seed ${seed}`),
+		),
+	);
+	const required = HORIZONS.length * ARMS.length * config.seeds.length;
+	const reason =
+		config.model === MOCK_MODEL
+			? "the mock is not a model"
+			: config.seeds.length < MIN_SEEDS
+				? `${config.seeds.length} seeds; Table 1 verdicts need ${MIN_SEEDS}`
+				: missing.length
+					? `${missing.length} of ${required} required runs (${config.seeds.length} seeds × ${HORIZONS.length} T × ${ARMS.length} arms) missing or invalid, first ${missing[0]}`
+					: undefined;
+	if (reason !== undefined) return [...titles.map((title) => `${title}: not tested: ${reason}`), table4];
+
+	const verdict = (ok: boolean) => (ok ? "reproduced" : "not reproduced");
 	const accuracy = (arm: Arm, t: number) => mean(numbers(at(arm, t), (r) => r.accuracy));
+	const chars = HORIZONS.map((t) => mean(numbers(at("pi-state", t), (r) => r.meanPromptChars)));
+	const total = (arm: Arm) => mean(numbers(at(arm, 200), (r) => r.promptTokens + r.outputTokens));
 	const accuracies = HORIZONS.map(
 		(t) => `T=${t} ${fixed(accuracy("pi-state", t))} vs ${fixed(accuracy("compaction", t))}`,
 	);
-	lines.push(
-		`Table 1, accuracy ≥ every baseline at every T: ${
-			missing.length
-				? untested
-				: `${HORIZONS.every((t) => accuracy("pi-state", t) >= accuracy("compaction", t)) ? "reproduced" : "not reproduced"} (pi-state vs compaction: ${accuracies.join("; ")})`
-		}`,
-	);
-
-	const chars = HORIZONS.map((t) => mean(numbers(at("pi-state", t), (r) => r.meanPromptChars)));
-	const spread = Math.max(...chars) / Math.min(...chars);
-	lines.push(
-		`Table 1, mean prompt 1,736–1,905 chars at every T (judged as a max/min ratio ≤ 1905/1736): ${
-			missing.length
-				? untested
-				: `${spread <= 1905 / 1736 ? "reproduced" : "not reproduced"} (pi-state mean prompt chars ${chars.map(int).join(", ")}; ratio ${spread.toFixed(3)})`
-		}`,
-	);
-
-	const total = (arm: Arm) => mean(numbers(at(arm, 200), (r) => r.promptTokens + r.outputTokens));
-	lines.push(
-		`Table 1, fewer total tokens at T = 200 (122,384 vs ≥ 2,608,755): ${
-			missing.length
-				? untested
-				: `${total("pi-state") < total("compaction") ? "reproduced" : "not reproduced"} (${int(total("pi-state"))} vs ${int(total("compaction"))})`
-		}`,
-	);
-
-	lines.push(
-		"Table 4, highest pass rate and fewest tokens on InterCode CTF, τ-Bench Retail and τ-Bench Airline: not tested: these benchmarks are not part of this harness",
-	);
-	return lines;
+	return [
+		`${titles[0]}: ${verdict(HORIZONS.every((t) => accuracy("pi-state", t) >= accuracy("compaction", t)))} (pi-state vs compaction: ${accuracies.join("; ")})`,
+		`${titles[1]}: ${verdict(chars.every((c) => c >= 1736 && c <= 1905))} (pi-state: ${HORIZONS.map((t, i) => `T=${t} ${int(chars[i]!)}`).join("; ")})`,
+		`${titles[2]}: ${verdict(total("pi-state") <= 122_384 && total("compaction") >= 2_608_755)} (pi-state ${int(total("pi-state"))} vs compaction ${int(total("compaction"))})`,
+		table4,
+	];
 }

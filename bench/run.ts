@@ -27,6 +27,14 @@ const PROBE = join(BENCH, "extensions", "probe.ts");
 const STATE = join(BENCH, "extensions", "state.ts");
 const WAREHOUSE = join(BENCH, "warehouse", "extension.ts");
 
+/** One line of `log.jsonl`, written by bench/extensions/probe.ts and bench/warehouse/extension.ts. */
+interface LogEntry {
+	promptChars?: number;
+	summaryRequests?: number;
+	report?: Report;
+	uncounted?: Report;
+}
+
 /** One run's task side: its setup in `dir/work`, its pi invocation, and its scoring. */
 interface Job {
 	task: string;
@@ -40,7 +48,8 @@ interface Job {
 	timeoutMs: number;
 	maxCalls: number;
 	setup(dir: string): Promise<void>;
-	score(dir: string, reports: Report[]): Promise<{ accuracy: number | null; success: boolean | null; check?: object }>;
+	/** Scores the run from its directory and the probe and tool log (`log.jsonl`). */
+	score(dir: string, log: LogEntry[]): Promise<{ accuracy: number | null; success: boolean | null; check?: object }>;
 	policy(dir: string): Policy;
 }
 
@@ -61,6 +70,7 @@ const { values: opt, positionals } = parseArgs({
 		"pi-repo": { type: "string", default: TRANSCRIPT_REPO },
 		jobs: { type: "string", default: "1" },
 		mock: { type: "boolean", default: false },
+		"mock-status": { type: "string", default: "200" },
 	},
 });
 const out = resolve(opt.out);
@@ -98,7 +108,14 @@ function warehouseJobs(): Job[] {
 				await mkdir(join(dir, "work"));
 				await writeFile(join(dir, "schema.json"), JSON.stringify(warehouseSchema(p.shelves!)));
 			},
-			score: async (_dir, reports) => ({ accuracy: accuracy(truth, reports), success: null }),
+			score: async (_dir, log) => ({
+				accuracy: accuracy(
+					truth,
+					log.flatMap((e) => (e.report ? [e.report] : [])),
+				),
+				success: null,
+				check: { uncountedReports: log.filter((e) => e.uncounted).length },
+			}),
 			policy: () => warehousePolicy,
 		};
 	});
@@ -160,7 +177,7 @@ async function execute(job: Job): Promise<RunRecord> {
 	const dir = join(out, "runs", `${name}-${new Date().toISOString().replace(/[:.]/g, "")}`);
 	await mkdir(dir, { recursive: true });
 	await job.setup(dir);
-	const mock = opt.mock ? await startMock(job.policy(dir)) : undefined;
+	const mock = opt.mock ? await startMock(job.policy(dir), Number(opt["mock-status"])) : undefined;
 	await makeAgentDir(join(dir, "agent"), {
 		source: opt["agent-dir"],
 		model,
@@ -189,27 +206,31 @@ async function execute(job: Job): Promise<RunRecord> {
 		eventsPath: join(dir, "events.jsonl"),
 		stderrPath: join(dir, "stderr.log"),
 	});
-	await mock?.close();
-	const entries = (await readFile(log, "utf8"))
+	if (mock) {
+		await mock.close();
+		await writeFile(join(dir, "mock.json"), `${JSON.stringify(mock.requests)}\n`);
+	}
+	const entries: LogEntry[] = (await readFile(log, "utf8"))
 		.split("\n")
 		.filter(Boolean)
 		.map((line) => JSON.parse(line));
-	const chars: number[] = entries.filter((e) => "promptChars" in e).map((e) => e.promptChars);
-	const score = await job.score(
-		dir,
-		entries.filter((e) => "report" in e).map((e) => e.report),
-	);
+	const chars = entries.flatMap((e) => (e.promptChars === undefined ? [] : [e.promptChars]));
+	const summaryCalls = entries.reduce((n, e) => n + (e.summaryRequests ?? 0), 0) + metrics.summaryRetries;
+	const score = await job.score(dir, entries);
 	await writeFile(join(dir, "check.json"), `${JSON.stringify(score, null, "\t")}\n`);
 	return {
 		task: job.task,
 		arm: job.arm,
 		model,
 		thinking,
+		contextWindow: job.contextWindow ?? null,
 		params: job.params,
 		accuracy: score.accuracy,
 		success: score.success,
-		calls: metrics.calls,
-		errorCalls: metrics.errorCalls,
+		calls: metrics.calls + summaryCalls,
+		summaryCalls,
+		errorCalls: metrics.errorCalls + metrics.summaryErrors,
+		missingUsage: metrics.missingUsage,
 		compactions: metrics.compactions,
 		promptTokens: metrics.tokens.prompt,
 		uncachedPromptTokens: metrics.tokens.uncachedPrompt,
@@ -240,9 +261,18 @@ async function report(): Promise<void> {
 		.split("\n")
 		.filter(Boolean)
 		.map((line) => JSON.parse(line));
-	const verdicts = claims(records, model).map((line) => `- ${line}`);
+	const config = {
+		model,
+		thinking,
+		shelves: Number(opt.shelves),
+		contextWindow: contextWindow ?? null,
+		seeds: list(opt.seeds),
+	};
+	const verdicts = claims(records, config).map((line) => `- ${line}`);
 	// Claims are about a model; the mock's runs check only the harness.
-	console.log(opt.mock ? tables(records) : `${tables(records)}\n## Claims (${model})\n\n${verdicts.join("\n")}`);
+	console.log(
+		opt.mock ? tables(records) : `${tables(records)}\n## Claims (${model}, ${thinking})\n\n${verdicts.join("\n")}`,
+	);
 }
 
 const command = positionals[0];

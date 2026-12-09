@@ -1,6 +1,8 @@
 // The long coding task: a Node project of 20 modules, each with one planted bug and a test
-// file. The agent fixes src/ until `node --test` passes. The check restores the original tests
-// and counts the modules whose tests pass.
+// file of one test per assertion. The agent fixes src/ until `node --test` passes. The check
+// restores the original tests and counts the modules whose tests pass. The planted project fails
+// 25 of 45 tests and `node --test` prints about 24,000 characters, so running it after each fix
+// fills a 64,000-token context window.
 
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -173,7 +175,10 @@ function testFile(module: Module): string {
 	return (
 		'import { deepStrictEqual as eq } from "node:assert/strict";\nimport { test } from "node:test";\n' +
 		`import { ${exportsOf(module.source).join(", ")} } from "../src/${module.name}.js";\n\n` +
-		`test("${module.name}", () => {\n${module.test.replace(/^/gm, "\t")}\n});\n`
+		module.test
+			.split("\n")
+			.map((line, i) => `test("${module.name} case ${i + 1}", () => {\n\t${line}\n});\n`)
+			.join("\n")
 	);
 }
 
@@ -211,31 +216,30 @@ export async function checkBugfix(dir: string): Promise<BugfixCheck> {
 	return { fixed, total: MODULES.length };
 }
 
-/** Mock policy: one `edit` per module whose source in `dir` lacks the correct code, then
- * `node --test`, then a reply without a tool call. */
+/** Mock policy: runs `node --test` unless the latest message holds a test run; after a run with
+ * failures, one `edit` of the first module whose source in `dir` lacks the correct code; after a
+ * run without failures, a reply without a tool call. */
 export function bugfixPolicy(dir: string): Policy {
 	return (messages: ChatMessage[]) => {
 		const patch = (value: object) => (usesState(messages) ? patchText(value) : "");
+		const latest = messageText(messages.at(-1) ?? { role: "user" });
+		if (/^# fail 0$/m.test(latest)) return { text: `${patch({ plan: [] })}\nAll tests pass.` };
 		const pending = MODULES.filter((m) => !readFileSync(join(dir, "src", `${m.name}.js`), "utf8").includes(m.bug[0]));
-		if (pending.length > 0) {
-			const { name, bug } = pending[0]!;
-			return {
-				text: patch({
-					objective: "fix the failing tests",
-					plan: pending.slice(0, 8).map((m) => `fix src/${m.name}.js`),
-				}),
-				toolCalls: [
-					{ name: "edit", arguments: { path: `src/${name}.js`, edits: [{ oldText: bug[1], newText: bug[0] }] } },
-				],
-			};
-		}
-		const tested = messages.some((m) => m.role !== "system" && messageText(m).includes("# fail 0"));
-		if (!tested) {
+		if (!/^# fail \d+$/m.test(latest) || pending.length === 0) {
 			return {
 				text: patch({ plan: ["run the tests"] }),
 				toolCalls: [{ name: "bash", arguments: { command: "node --test --test-reporter=tap" } }],
 			};
 		}
-		return { text: `${patch({ plan: [] })}\nAll tests pass.` };
+		const { name, bug } = pending[0]!;
+		return {
+			text: patch({
+				objective: "fix the failing tests",
+				plan: pending.slice(0, 8).map((m) => `fix src/${m.name}.js`),
+			}),
+			toolCalls: [
+				{ name: "edit", arguments: { path: `src/${name}.js`, edits: [{ oldText: bug[1], newText: bug[0] }] } },
+			],
+		};
 	};
 }

@@ -49,20 +49,33 @@ export async function setupTranscript(template: string, dir: string): Promise<vo
 }
 
 export interface TranscriptCheck {
-	/** Lines of tracked or untracked, not ignored, files that mention `replaceTranscript`. */
+	/** Lines of tracked or untracked, not ignored, text files that mention `replaceTranscript`. */
 	references: number;
 	typecheck: boolean;
 	examples: boolean;
 	tests: boolean;
 }
 
-export async function checkTranscript(dir: string): Promise<TranscriptCheck> {
-	const grep = await run("git", ["grep", "--untracked", "-I", "-n", "replaceTranscript"], { cwd: dir }).then(
-		({ stdout }) => stdout,
-		() => "",
+/** Lines mentioning `replaceTranscript`, counted per file by `git grep -c`. Only exit code 1 means
+ * none; any other failure throws. */
+export async function countReferences(dir: string): Promise<number> {
+	const grep = run("git", ["grep", "--untracked", "-I", "-c", "replaceTranscript"], { cwd: dir, maxBuffer: 64 << 20 });
+	const stdout = await grep.then(
+		(result) => result.stdout,
+		(err: { code?: unknown }) => {
+			if (err.code === 1) return "";
+			throw err;
+		},
 	);
+	return stdout
+		.split("\n")
+		.filter(Boolean)
+		.reduce((sum, line) => sum + Number(line.slice(line.lastIndexOf(":") + 1)), 0);
+}
+
+export async function checkTranscript(dir: string): Promise<TranscriptCheck> {
 	return {
-		references: grep.split("\n").filter(Boolean).length,
+		references: await countReferences(dir),
 		typecheck: await passes("npx", ["tsc", "--noEmit"], dir),
 		examples: await passes("npx", ["tsc", "--noEmit", "-p", "packages/coding-agent/examples/tsconfig.json"], dir),
 		tests: await passes("npx", ["vitest", "--run", ...TESTS], `${dir}/packages/coding-agent`),

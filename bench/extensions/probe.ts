@@ -1,8 +1,20 @@
-// Loaded in every run: appends `{"promptChars": n}` to `$PI_BENCH_LOG` for each model call,
-// where n counts the characters of the request's messages as sent (system prompt, text,
-// thinking, tool-call names and arguments, tool results), without tool declarations.
+// Loaded in every run. Appends to `$PI_BENCH_LOG`:
+// - `{"promptChars": n}` for each agent model call, where n counts the characters of the
+//   request's messages as sent (system prompt, text, thinking, tool-call names and arguments,
+//   tool results), without tool declarations;
+// - `{"summaryRequests": n}` for each compaction pi ran (`session_compact`, or
+//   `session_compact_failed` when not aborted): the summary requests its preparation called for,
+//   one, or two for a split turn with earlier history (pi's `compact`). pi's provider hooks do not
+//   fire for these requests; retries are in the event stream (`summarization_retry_attempt_start`).
 
 import { appendFileSync } from "node:fs";
+
+/** The part of pi's compaction preparation that decides its summary requests. */
+interface CompactionPreparation {
+	isSplitTurn: boolean;
+	messagesToSummarize: unknown[];
+	turnPrefixMessages: unknown[];
+}
 
 /** Characters of one message's content, and of a system message's sections. */
 export function messageChars(message: { content?: unknown; sections?: Record<string, string | null> }): number {
@@ -24,4 +36,17 @@ export default function probe(pi: { on(event: string, handler: (event: any) => u
 		appendFileSync(log, `${JSON.stringify({ promptChars })}\n`);
 		return undefined;
 	});
+	let summaryRequests = 0;
+	pi.on("session_before_compact", ({ preparation: p }: { preparation: CompactionPreparation }) => {
+		summaryRequests = p.isSplitTurn && p.turnPrefixMessages.length > 0 && p.messagesToSummarize.length > 0 ? 2 : 1;
+		return undefined;
+	});
+	const ran = () => {
+		appendFileSync(log, `${JSON.stringify({ summaryRequests })}\n`);
+		return undefined;
+	};
+	pi.on("session_compact", (event: { fromExtension?: boolean }) => (event.fromExtension ? undefined : ran()));
+	pi.on("session_compact_failed", (event: { aborted?: boolean; fromExtension?: boolean }) =>
+		event.aborted || event.fromExtension ? undefined : ran(),
+	);
 }

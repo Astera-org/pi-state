@@ -62,11 +62,14 @@ export interface Mock {
 	baseUrl: string;
 	/** Replaces the policy for later requests. */
 	policy: Policy;
+	/** Requests received: with tools (agent calls) and without (summaries). */
+	requests: { tools: number; summaries: number };
 	close(): Promise<void>;
 }
 
-export async function startMock(policy: Policy): Promise<Mock> {
-	const mock = { policy } as Mock;
+/** Starts the endpoint. With `status` other than 200, every request gets that HTTP status. */
+export async function startMock(policy: Policy, status = 200): Promise<Mock> {
+	const mock = { policy, requests: { tools: 0, summaries: 0 } } as Mock;
 	let calls = 0;
 	const server = createServer((req, res) => {
 		let body = "";
@@ -75,6 +78,13 @@ export async function startMock(policy: Policy): Promise<Mock> {
 		});
 		req.on("end", () => {
 			const { messages, model, tools } = JSON.parse(body) as { messages: ChatMessage[]; model: string; tools?: [] };
+			if (tools?.length) mock.requests.tools++;
+			else mock.requests.summaries++;
+			if (status !== 200) {
+				res.writeHead(status, { "content-type": "application/json" });
+				res.end(JSON.stringify({ error: { message: `mock status ${status}` } }));
+				return;
+			}
 			// A request without tools, such as pi's compaction summary, gets a fixed text.
 			const reply = tools?.length ? mock.policy(messages) : { text: SUMMARY };
 			const id = `mock-${++calls}`;
