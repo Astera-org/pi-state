@@ -1,7 +1,7 @@
 // The harness's metrics, agent directory, probe, coding-task checks, and report.
 
-import { execFileSync } from "node:child_process";
-import { lstat, mkdtemp, readFile, readlink, writeFile } from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
+import { lstat, mkdtemp, readdir, readFile, readlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -97,6 +97,28 @@ describe("bugfix task", () => {
 		expect(await checkBugfix(fixed)).toEqual({ fixed: 20, total: 20 });
 	});
 
+	test("running the suite after each fix prints enough to compact a 64,000-token window, in any fix order", async () => {
+		const fixed = await mkdtemp(join(tmpdir(), "bench-bugfix-"));
+		await setupBugfix(fixed, true);
+		const buggy = await mkdtemp(join(tmpdir(), "bench-bugfix-"));
+		await setupBugfix(buggy);
+		const printed = () =>
+			spawnSync(process.execPath, ["--test", "--test-reporter=tap"], { cwd: fixed, encoding: "utf8" }).stdout.length;
+		const passing = printed();
+		const failing: number[] = [];
+		for (const file of await readdir(join(fixed, "src"))) {
+			const correct = await readFile(join(fixed, "src", file), "utf8");
+			await writeFile(join(fixed, "src", file), await readFile(join(buggy, "src", file), "utf8"));
+			failing.push(printed() - passing);
+			await writeFile(join(fixed, "src", file), correct);
+		}
+		// Fixing the module with the most failing output first prints the least in total.
+		failing.sort((a, b) => b - a);
+		const least = failing.reduce((sum, _, k) => sum + passing + failing.slice(k + 1).reduce((a, b) => a + b, 0), 0);
+		expect(failing).toHaveLength(20);
+		expect(least).toBeGreaterThan(4 * (64_000 - 16_384));
+	}, 60_000);
+
 	test("the check restores edited tests", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "bench-bugfix-"));
 		await setupBugfix(dir);
@@ -185,7 +207,7 @@ describe("report", () => {
 			),
 		);
 
-	test("a run is invalid when it failed, lacks usage, did not end by itself, or the bugfix baseline did not compact", () => {
+	test("a run is invalid when it failed, lacks usage, or did not end by itself", () => {
 		const base = { arm: "pi-state" as const, params: { horizon: 10, seed: 42, shelves: 12 } };
 		expect(invalid(record(base))).toBeUndefined();
 		expect(invalid(record({ ...base, stop: "max_calls" }))).toBeUndefined();
@@ -193,10 +215,32 @@ describe("report", () => {
 		expect(invalid(record({ ...base, calls: 0 }))).toBe("no model calls");
 		expect(invalid(record({ ...base, errorCalls: 1 }))).toBe("failed model calls");
 		expect(invalid(record({ ...base, missingUsage: 1 }))).toBe("calls without usage");
-		const bugfix = { task: "bugfix", params: {} };
-		expect(invalid(record({ ...bugfix, arm: "compaction" }))).toBe("no compaction");
-		expect(invalid(record({ ...bugfix, arm: "compaction", compactions: 2 }))).toBeUndefined();
-		expect(invalid(record({ ...bugfix, arm: "pi-state" }))).toBeUndefined();
+		expect(invalid(record({ task: "bugfix", arm: "compaction", params: {}, compactions: 0 }))).toBeUndefined();
+	});
+
+	test("a bugfix baseline that succeeds without compacting is reported, with compaction pressure not met", () => {
+		const run = (compactions: number) =>
+			record({
+				task: "bugfix",
+				arm: "compaction",
+				params: {},
+				contextWindow: 64000,
+				success: true,
+				accuracy: 1,
+				compactions,
+			});
+		const met = tables([run(2), run(1)]);
+		expect(met).toContain("| m (xhigh) | 64,000 | — | compaction | 2/2 | 1.00 | 1.00 |");
+		expect(met).toContain("| 2/2 |");
+		expect(met).toContain(
+			"Compaction pressure, m (xhigh), context window 64,000: met (2 of 2 valid `compaction` runs compacted)",
+		);
+		const notMet = tables([run(2), run(0)]);
+		expect(notMet).toContain("| m (xhigh) | 64,000 | — | compaction | 2/2 | 1.00 | 1.00 |");
+		expect(notMet).toContain("| 1/2 |");
+		expect(notMet).toContain(
+			"Compaction pressure, m (xhigh), context window 64,000: not met (1 of 2 valid `compaction` runs compacted)",
+		);
 	});
 
 	test("tables average valid runs and count the excluded ones by reason", () => {
@@ -207,7 +251,7 @@ describe("report", () => {
 			record({ arm: "pi-state", params, accuracy: 0, errorCalls: 10 }),
 		]);
 		expect(text).toContain(
-			"| m (xhigh) | — | 10 | pi-state | 2/3 | 0.75 | — | 200 | 100 | 0 | 10 | 0 | 0.00 | 1,000 | 1m01s | failed model calls ×1 |",
+			"| m (xhigh) | — | 10 | pi-state | 2/3 | 0.75 | — | 200 | 100 | 0 | 10 | 0 | 0.00 | 0/2 | 1,000 | 1m01s | failed model calls ×1 |",
 		);
 	});
 
@@ -224,7 +268,16 @@ describe("report", () => {
 	test("one seed per arm and horizon leaves the claims not tested", () => {
 		const oneSeed = complete(() => ({})).filter((r) => r.params.seed === 42);
 		expect(claims(oneSeed, config)[0]).toContain("not tested: 40 of 50 required runs");
-		expect(claims(oneSeed, { ...config, seeds: [42] })[0]).toContain("not tested: 1 seeds; Table 1 verdicts need 5");
+		expect(claims(oneSeed, { ...config, seeds: [42] })[0]).toContain(
+			"not tested: 1 distinct seeds; Table 1 verdicts need 5",
+		);
+	});
+
+	test("five copies of one seed leave the claims not tested", () => {
+		const oneSeed = complete(() => ({})).filter((r) => r.params.seed === 42);
+		const lines = claims(oneSeed, { ...config, seeds: [42, 42, 42, 42, 42] });
+		for (const line of lines.slice(0, 3))
+			expect(line).toContain("not tested: 1 distinct seeds; Table 1 verdicts need 5");
 	});
 
 	test("runs of another effort, context window, shelf count or of the mock are not judged", () => {

@@ -74,7 +74,12 @@ const { values: opt, positionals } = parseArgs({
 	},
 });
 const out = resolve(opt.out);
-const list = (text: string) => text.split(",").map(Number);
+/** A comma-separated list of distinct numbers. */
+function list(text: string): number[] {
+	const values = text.split(",").map(Number);
+	if (new Set(values).size !== values.length) throw new Error(`${text} repeats a value; use --repeats to rerun`);
+	return values;
+}
 const arms = opt.arms.split(",") as Arm[];
 for (const arm of arms) if (!ARMS.includes(arm)) throw new Error(`unknown arm ${arm}; arms are ${ARMS.join(", ")}`);
 const repeats = Number(opt.repeats);

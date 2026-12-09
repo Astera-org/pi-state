@@ -1,8 +1,9 @@
-// The long coding task: a Node project of 20 modules, each with one planted bug and a test
-// file of one test per assertion. The agent fixes src/ until `node --test` passes. The check
-// restores the original tests and counts the modules whose tests pass. The planted project fails
-// 25 of 45 tests and `node --test` prints about 24,000 characters, so running it after each fix
-// fills a 64,000-token context window.
+// The long coding task: a Node project of 20 modules, each with one planted bug and one test per
+// assertion (45 tests; 25 fail as planted). The agent fixes src/ one module at a time and runs
+// `node --test` after each fix. In any fix order those 20 runs print more than 4 × 47,616
+// characters (test/bench-harness.test.ts; 238,820 measured), over 47,616 tokens at `pi`'s 4
+// characters per token: the compaction threshold of a 64,000-token context window (64,000 −
+// 16,384 reserved). The check restores the original tests and counts the modules whose tests pass.
 
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -13,8 +14,8 @@ import { type ChatMessage, messageText, type Policy, patchText, usesState } from
 
 export const BUGFIX_PROMPT =
 	"The test suite of this project fails: `node --test` reports failures in modules under src/. " +
-	"Find and fix every bug in src/ so that all tests pass. Do not modify the files under test/. " +
-	"Stop when `node --test` passes.";
+	"Fix the bugs in src/ one module at a time, and run `node --test` after each fix. " +
+	"Do not modify the files under test/. Stop when `node --test` passes.";
 
 interface Module {
 	name: string;

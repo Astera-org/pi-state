@@ -45,16 +45,29 @@ ported in `warehouse/env.ts`: per seed, the same events and ground truth as the 
 - Accuracy: the share of the T events whose report matches both totals.
 - Defaults: T = 10, 25, 50, 100, 200; seeds 42–46; 12 shelves (the reference's default).
 
-Deviations from Table 1 and the reference, with reasons: docs/paper.md, under Claims.
+Differences from Table 1's setup and the reference's environment. They concern the benchmark, not
+pi-state's implementation of the method, whose deviations docs/paper.md lists; the one that
+pi-state causes, event #1 repeating in every prompt, is listed there.
+
+| Table 1, reference | Here | Reason |
+| --- | --- | --- |
+| event #1 is O_0, shown once | event #1 is the run's first user message, which pi-state's P holds, so every pi-state prompt repeats it | pi-state has no O_0 (docs/paper.md, Deviations) |
+| the action is JSON in the reply text; each event's text names that format | the action is a native `report` tool call; each event's text names the tool | a_t is a native tool call (docs/paper.md, pi mapping) |
+| a reply without an action is a no-op step and the episode continues | a reply without a tool call ends the run; the events left count as wrong | a message without a tool call is the final step (docs/paper.md, pi mapping) |
+| Gemini-3-Flash against other memory strategies | Qwen 4 35B-A3B at `xhigh` effort, against `pi`'s compaction | the measurement compares `pi` with and without pi-state |
+| 500 shelves (the reference's README) | 12 shelves | the reference environment's default |
 
 ### `bugfix` (long coding task)
 
 A Node.js project of 20 modules (`coding/bugfix.ts`), each with one planted bug and one test per
-assertion (45 tests; 25 fail as planted, and `node --test` prints about 24,000 characters); the agent
-fixes `src/` until `node --test` passes. The context window is capped at 64,000 tokens in the run's
-`models.json` (`--context-window`). Running the suite after each fix exceeds the cap: the mock,
-which does so, makes the `compaction` arm compact twice. A `compaction` run that does not compact is
-excluded (see Validity). The check restores the original tests and runs each module's; accuracy is
+assertion (45 tests; 25 fail as planted, and `node --test` prints about 24,000 characters). The
+prompt asks for one module at a time and `node --test` after each fix, until it passes. The context
+window is capped at 64,000 tokens in the run's `models.json` (`--context-window`). In any fix order,
+the 20 runs a successful agent that follows the prompt makes print more than 4 × 47,616 characters
+(`test/bench-harness.test.ts`), over the 47,616-token compaction threshold (64,000 − 16,384
+reserved) at `pi`'s 4 characters per token; the mock makes the `compaction` arm compact twice. A
+`compaction` run that does not compact still counts; the report states the compaction pressure as
+not met for its group. The check restores the original tests and runs each module's; accuracy is
 the share of modules whose tests pass, success is all 20.
 
 ### `transcript` (short coding task)
@@ -79,7 +92,8 @@ node bench/run.ts report
 
 Common options: `--model` (`provider/id`), `--thinking`, `--pi`, `--agent-dir`, `--out` (default
 `bench/out`), `--arms pi-state,compaction`, `--repeats`, `--jobs` (runs in parallel), `--mock`,
-`--mock-status` (the HTTP status of every mock response, default 200).
+`--mock-status` (the HTTP status of every mock response, default 200). `--horizons` and `--seeds`
+take distinct values.
 
 Each run appends one record to `<out>/runs.jsonl` and keeps a directory under `<out>/runs/` with
 `pi`'s event stream (without `message_update` records), its session, the probe log, stderr and
@@ -108,13 +122,15 @@ calls; `transcript` 120 minutes and 500 calls. `stop` records `settled`, `timeou
 
 A run counts only when every model request succeeded (no assistant message with stop reason
 `error`, no failed summary request), every completed call and compaction reported prompt tokens,
-`pi` settled or reached the call limit, and, for `bugfix`'s `compaction` arm, `pi` compacted.
-Tables average valid runs and list the others under `Excluded`.
+and `pi` settled or reached the call limit. Tables average valid runs, count those that compacted
+under `Compacted`, and list the others under `Excluded`. Under the `bugfix` table, one line per
+model, effort and context window states the compaction pressure: met when every valid
+`compaction` run compacted, otherwise not met.
 
 ## Claims
 
 `report` judges docs/paper.md's Table 1 claims from valid Warehouse runs of one model, effort, shelf
-count and context window, only when both arms have a valid run for each of at least 5 seeds at
+count and context window, only when both arms have a valid run for each of at least 5 distinct seeds at
 every T; otherwise every Table 1 claim is "not tested". Runs of the mock are never judged. Each
 claim is compared with its figures as docs/paper.md states them:
 

@@ -44,14 +44,12 @@ export interface RunRecord {
 }
 
 /** Why a run measures nothing, or undefined for a valid run: every model request succeeded and
- * reported usage, the run ended by itself or at its call limit, and a `bugfix` run of the
- * `compaction` arm compacted. */
+ * reported usage, and the run ended by itself or at its call limit. */
 export function invalid(r: RunRecord): string | undefined {
 	if (r.stop !== "settled" && r.stop !== "max_calls") return `stop ${r.stop}`;
 	if (r.calls === 0) return "no model calls";
 	if (r.errorCalls > 0) return "failed model calls";
 	if (r.missingUsage > 0) return "calls without usage";
-	if (r.task === "bugfix" && r.arm === "compaction" && r.compactions === 0) return "no compaction";
 	return undefined;
 }
 
@@ -67,15 +65,17 @@ const numbers = (runs: RunRecord[], value: (r: RunRecord) => number | boolean | 
 		.map(Number);
 
 /** One markdown table per task: per model, effort, context window, horizon (Warehouse) and arm,
- * the mean over valid runs; `Excluded` counts the invalid runs by reason. */
+ * the mean over valid runs; `Compacted` counts the valid runs that compacted, `Excluded` the
+ * invalid runs by reason. Under the `bugfix` table, one line per group of the `compaction` arm
+ * states whether the compaction pressure the task is for was met: every valid run compacted. */
 export function tables(records: RunRecord[]): string {
 	const out: string[] = [];
 	for (const task of [...new Set(records.map((r) => r.task))]) {
 		out.push(
 			`### ${task}`,
 			"",
-			"| Model | Context window | T | Arm | Valid runs | Accuracy | Success | Prompt tokens | Uncached prompt tokens | Output tokens | Calls | Summary calls | Compactions | Mean prompt chars | Wall time | Excluded |",
-			"| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+			"| Model | Context window | T | Arm | Valid runs | Accuracy | Success | Prompt tokens | Uncached prompt tokens | Output tokens | Calls | Summary calls | Compactions | Compacted | Mean prompt chars | Wall time | Excluded |",
+			"| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
 		);
 		const groups = new Map<string, RunRecord[]>();
 		const order = (r: RunRecord) => [
@@ -90,9 +90,18 @@ export function tables(records: RunRecord[]): string {
 			const key = JSON.stringify(order(r));
 			groups.set(key, [...(groups.get(key) ?? []), r]);
 		}
+		const pressure: string[] = [];
 		for (const group of groups.values()) {
 			const { model, thinking, contextWindow, params, arm } = group[0]!;
 			const valid = group.filter((r) => invalid(r) === undefined);
+			const compacted = valid.filter((r) => r.compactions > 0).length;
+			if (task === "bugfix" && arm === "compaction") {
+				pressure.push(
+					`Compaction pressure, ${model} (${thinking}), context window ${contextWindow === null ? "—" : int(contextWindow)}: ${
+						valid.length > 0 && compacted === valid.length ? "met" : "not met"
+					} (${compacted} of ${valid.length} valid \`compaction\` runs compacted)`,
+				);
+			}
 			const reasons = group.flatMap((r) => invalid(r) ?? []);
 			const cells = [
 				`${model} (${thinking})`,
@@ -108,13 +117,14 @@ export function tables(records: RunRecord[]): string {
 				int(mean(numbers(valid, (r) => r.calls))),
 				int(mean(numbers(valid, (r) => r.summaryCalls))),
 				fixed(mean(numbers(valid, (r) => r.compactions))),
+				`${compacted}/${valid.length}`,
 				int(mean(numbers(valid, (r) => r.meanPromptChars))),
 				duration(mean(numbers(valid, (r) => r.wallMs))),
 				[...new Set(reasons)].map((s) => `${s} ×${reasons.filter((x) => x === s).length}`).join(", "),
 			];
 			out.push(`| ${cells.join(" | ")} |`);
 		}
-		out.push("");
+		out.push("", ...pressure.flatMap((line) => [line, ""]));
 	}
 	return out.join("\n");
 }
@@ -125,16 +135,18 @@ export interface ClaimConfig {
 	thinking: string;
 	shelves: number;
 	contextWindow: number | null;
-	/** Seeds every arm and horizon needs; at least MIN_SEEDS. */
+	/** Seeds every arm and horizon needs; at least MIN_SEEDS distinct ones. */
 	seeds: number[];
 }
 
 /**
  * One line per claim in docs/paper.md's Claims. Table 1's claims are judged from the valid
  * Warehouse runs of `config`, against the figures as docs/paper.md states them, only when both
- * arms have a valid run for every seed at every horizon; otherwise they are not tested.
+ * arms have a valid run for each of at least MIN_SEEDS distinct seeds at every horizon; otherwise
+ * they are not tested.
  */
 export function claims(records: RunRecord[], config: ClaimConfig): string[] {
+	const seeds = [...new Set(config.seeds)];
 	const table4 =
 		"Table 4, highest pass rate and fewest tokens on InterCode CTF, τ-Bench Retail and τ-Bench Airline: not tested: these benchmarks are not part of this harness";
 	const titles = [
@@ -152,22 +164,22 @@ export function claims(records: RunRecord[], config: ClaimConfig): string[] {
 			invalid(r) === undefined,
 	);
 	const at = (arm: Arm, t: number) =>
-		runs.filter((r) => r.arm === arm && r.params.horizon === t && config.seeds.includes(r.params.seed!));
+		runs.filter((r) => r.arm === arm && r.params.horizon === t && seeds.includes(r.params.seed!));
 	const missing = HORIZONS.flatMap((t) =>
 		ARMS.flatMap((arm) =>
-			config.seeds
+			seeds
 				.filter((seed) => !at(arm, t).some((r) => r.params.seed === seed))
 				.map((seed) => `${arm} T=${t} seed ${seed}`),
 		),
 	);
-	const required = HORIZONS.length * ARMS.length * config.seeds.length;
+	const required = HORIZONS.length * ARMS.length * seeds.length;
 	const reason =
 		config.model === MOCK_MODEL
 			? "the mock is not a model"
-			: config.seeds.length < MIN_SEEDS
-				? `${config.seeds.length} seeds; Table 1 verdicts need ${MIN_SEEDS}`
+			: seeds.length < MIN_SEEDS
+				? `${seeds.length} distinct seeds; Table 1 verdicts need ${MIN_SEEDS}`
 				: missing.length
-					? `${missing.length} of ${required} required runs (${config.seeds.length} seeds × ${HORIZONS.length} T × ${ARMS.length} arms) missing or invalid, first ${missing[0]}`
+					? `${missing.length} of ${required} required runs (${seeds.length} seeds × ${HORIZONS.length} T × ${ARMS.length} arms) missing or invalid, first ${missing[0]}`
 					: undefined;
 	if (reason !== undefined) return [...titles.map((title) => `${title}: not tested: ${reason}`), table4];
 

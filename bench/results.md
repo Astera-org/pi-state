@@ -28,6 +28,8 @@ node bench/run.ts report
 | pi-state | not run | not run | not run | not run | not run | not run | not run | not run | not run |
 | compaction | not run | not run | not run | not run | not run | not run | not run | not run | not run |
 
+Compaction pressure: not run.
+
 ### transcript
 
 | Arm | Success | Prompt tokens | Uncached prompt tokens | Output tokens | Calls | Summary calls | Compactions | Wall time |
@@ -69,31 +71,33 @@ the mock received (`mock.json`). With `--mock-status 401`, every run is excluded
 
 ### warehouse
 
-| Model | Context window | T | Arm | Valid runs | Accuracy | Success | Prompt tokens | Uncached prompt tokens | Output tokens | Calls | Summary calls | Compactions | Mean prompt chars | Wall time | Excluded |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| mock/scripted (off) | — | 10 | pi-state | 5/5 | 1.00 | — | 8,286 | 8,286 | 722 | 10 | 0 | 0.00 | 887 | 0m01s |  |
-| mock/scripted (off) | — | 10 | compaction | 5/5 | 1.00 | — | 6,940 | 6,940 | 451 | 10 | 0 | 0.00 | 1,397 | 0m01s |  |
-| mock/scripted (off) | — | 25 | pi-state | 5/5 | 1.00 | — | 20,840 | 20,840 | 1,823 | 25 | 0 | 0.00 | 903 | 0m01s |  |
-| mock/scripted (off) | — | 25 | compaction | 5/5 | 1.00 | — | 33,989 | 33,989 | 1,141 | 25 | 0 | 0.00 | 2,632 | 0m01s |  |
-| mock/scripted (off) | — | 50 | pi-state | 5/5 | 1.00 | — | 41,767 | 41,767 | 3,665 | 50 | 0 | 0.00 | 908 | 0m01s |  |
-| mock/scripted (off) | — | 50 | compaction | 5/5 | 1.00 | — | 123,623 | 123,623 | 2,291 | 50 | 0 | 0.00 | 4,698 | 0m01s |  |
-| mock/scripted (off) | — | 100 | pi-state | 5/5 | 1.00 | — | 83,685 | 83,685 | 7,392 | 100 | 0 | 0.00 | 914 | 0m01s |  |
-| mock/scripted (off) | — | 100 | compaction | 5/5 | 1.00 | — | 470,331 | 470,331 | 4,591 | 100 | 0 | 0.00 | 8,847 | 0m01s |  |
-| mock/scripted (off) | — | 200 | pi-state | 5/5 | 1.00 | — | 167,648 | 167,648 | 14,998 | 200 | 0 | 0.00 | 919 | 0m02s |  |
-| mock/scripted (off) | — | 200 | compaction | 5/5 | 1.00 | — | 1,837,364 | 1,837,364 | 9,191 | 200 | 0 | 0.00 | 17,181 | 0m02s |  |
+| Model | Context window | T | Arm | Valid runs | Accuracy | Success | Prompt tokens | Uncached prompt tokens | Output tokens | Calls | Summary calls | Compactions | Compacted | Mean prompt chars | Wall time | Excluded |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| mock/scripted (off) | — | 10 | pi-state | 5/5 | 1.00 | — | 8,286 | 8,286 | 722 | 10 | 0 | 0.00 | 0/5 | 887 | 0m01s |  |
+| mock/scripted (off) | — | 10 | compaction | 5/5 | 1.00 | — | 6,940 | 6,940 | 451 | 10 | 0 | 0.00 | 0/5 | 1,397 | 0m01s |  |
+| mock/scripted (off) | — | 25 | pi-state | 5/5 | 1.00 | — | 20,840 | 20,840 | 1,823 | 25 | 0 | 0.00 | 0/5 | 903 | 0m01s |  |
+| mock/scripted (off) | — | 25 | compaction | 5/5 | 1.00 | — | 33,989 | 33,989 | 1,141 | 25 | 0 | 0.00 | 0/5 | 2,632 | 0m01s |  |
+| mock/scripted (off) | — | 50 | pi-state | 5/5 | 1.00 | — | 41,767 | 41,767 | 3,665 | 50 | 0 | 0.00 | 0/5 | 908 | 0m01s |  |
+| mock/scripted (off) | — | 50 | compaction | 5/5 | 1.00 | — | 123,623 | 123,623 | 2,291 | 50 | 0 | 0.00 | 0/5 | 4,698 | 0m01s |  |
+| mock/scripted (off) | — | 100 | pi-state | 5/5 | 1.00 | — | 83,685 | 83,685 | 7,392 | 100 | 0 | 0.00 | 0/5 | 914 | 0m01s |  |
+| mock/scripted (off) | — | 100 | compaction | 5/5 | 1.00 | — | 470,331 | 470,331 | 4,591 | 100 | 0 | 0.00 | 0/5 | 8,847 | 0m01s |  |
+| mock/scripted (off) | — | 200 | pi-state | 5/5 | 1.00 | — | 167,648 | 167,648 | 14,998 | 200 | 0 | 0.00 | 0/5 | 919 | 0m02s |  |
+| mock/scripted (off) | — | 200 | compaction | 5/5 | 1.00 | — | 1,837,364 | 1,837,364 | 9,191 | 200 | 0 | 0.00 | 0/5 | 17,181 | 0m02s |  |
+
+### bugfix
+
+| Model | Context window | T | Arm | Valid runs | Accuracy | Success | Prompt tokens | Uncached prompt tokens | Output tokens | Calls | Summary calls | Compactions | Compacted | Mean prompt chars | Wall time | Excluded |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| mock/scripted (off) | 64,000 | — | pi-state | 1/1 | 1.00 | 1.00 | 169,600 | 169,600 | 3,597 | 42 | 0 | 0.00 | 0/1 | 9,886 | 0m05s |  |
+| mock/scripted (off) | 64,000 | — | compaction | 1/1 | 1.00 | 1.00 | 1,215,036 | 1,215,036 | 2,257 | 44 | 2 | 2.00 | 1/1 | 105,196 | 0m05s |  |
+
+Compaction pressure, mock/scripted (off), context window 64,000: met (1 of 1 valid `compaction` runs compacted)
 
 ### transcript
 
 The mock runs one `git grep` and stops, so the check fails.
 
-| Model | Context window | T | Arm | Valid runs | Accuracy | Success | Prompt tokens | Uncached prompt tokens | Output tokens | Calls | Summary calls | Compactions | Mean prompt chars | Wall time | Excluded |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| mock/scripted (off) | — | — | pi-state | 1/1 | — | 0.00 | 12,090 | 12,090 | 57 | 2 | 0 | 0.00 | 18,059 | 0m01s |  |
-| mock/scripted (off) | — | — | compaction | 1/1 | — | 0.00 | 10,717 | 10,717 | 57 | 2 | 0 | 0.00 | 18,041 | 0m01s |  |
-
-### bugfix
-
-| Model | Context window | T | Arm | Valid runs | Accuracy | Success | Prompt tokens | Uncached prompt tokens | Output tokens | Calls | Summary calls | Compactions | Mean prompt chars | Wall time | Excluded |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| mock/scripted (off) | 64,000 | — | pi-state | 1/1 | 1.00 | 1.00 | 169,325 | 169,325 | 3,597 | 42 | 0 | 0.00 | 9,860 | 0m05s |  |
-| mock/scripted (off) | 64,000 | — | compaction | 1/1 | 1.00 | 1.00 | 1,214,848 | 1,214,848 | 2,257 | 44 | 2 | 2.00 | 105,179 | 0m05s |  |
+| Model | Context window | T | Arm | Valid runs | Accuracy | Success | Prompt tokens | Uncached prompt tokens | Output tokens | Calls | Summary calls | Compactions | Compacted | Mean prompt chars | Wall time | Excluded |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| mock/scripted (off) | — | — | pi-state | 1/1 | — | 0.00 | 12,090 | 12,090 | 57 | 2 | 0 | 0.00 | 0/1 | 18,059 | 0m01s |  |
+| mock/scripted (off) | — | — | compaction | 1/1 | — | 0.00 | 10,717 | 10,717 | 57 | 2 | 0 | 0.00 | 0/1 | 18,041 | 0m01s |  |
