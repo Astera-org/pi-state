@@ -8,7 +8,7 @@ a `state_commit`, this extension replaces the transcript with durable JSON state
 
 - Paper: [SKILL.state: Scalable Long-Horizon Agent Skills](https://arxiv.org/html/2608.26263)
 - Reference implementation: [ASSERT-KTH/replication-structured-state-extraction](https://github.com/ASSERT-KTH/replication-structured-state-extraction)
-- The method, its mapping to pi-state, and the departures from it: [docs/paper.md](docs/paper.md)
+- The method, its mapping to pi, and deviations from it: [docs/paper.md](docs/paper.md)
 
 ## Install
 
