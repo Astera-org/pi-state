@@ -16,10 +16,11 @@ The method pi-state implements.
    - O_t: the latest observation only (§3; core:203).
 2. The prompt never contains previous observations, actions or reasoning (§3; core:205).
 3. One generation yields `(R_t, ΔΣ_t, a_t)`: reasoning, a state patch, one action (§3.2, Eq. 3; core:63-94).
-4. `Σ_{t+1} = Σ_t ⊕ ΔΣ_t`, a dictionary merge with `null` deletion (§3.2, Eq. 4). Per key of ΔΣ_t
-   (core:44-52): `null` deletes the key; an object merges recursively only when the stored value is
-   also an object; any other value replaces the stored one as is, so `{"x":{"y":null}}` onto `{}`
-   gives `{"x":{"y":null}}`.
+4. `Σ_{t+1} = Σ_t ⊕ ΔΣ_t`, a dictionary merge with `null` deletion (§3.2, Eq. 4). Eq. 4 leaves open
+   how a value replaces a missing or non-object one. In the reference, per key of ΔΣ_t, `null` deletes
+   the key, an object merges recursively only when the stored value is also an object, and any other
+   value replaces the stored one as is, so `{"x":{"y":null}}` onto `{}` gives `{"x":{"y":null}}`
+   (core:44-52).
 5. The runtime owns the schema and validates each patch (§7).
 6. App. A.4 requires `state_patch` in every reply; `{}` changes nothing (Eq. 4). The reference
    applies a missing `state_patch` as `{}` (core:86-88).
@@ -45,7 +46,6 @@ The method pi-state implements.
 | Deviation | Reason |
 | --- | --- |
 | a_t is issued through `pi`'s native tool calling, not as the `action` string in the JSON block (App. A.4) | `pi` validates arguments and runs tools only for native tool calls |
-| A `null` inside an object value deletes even when the stored value is not an object: `{"x":{"y":null}}` onto `{}` gives `{"x":{}}` (Method 4) | `src/agentstate` follows JSON Merge Patch (RFC 7396) |
 
 ## Claims
 
