@@ -63,13 +63,6 @@ export function declaredKeys(schema) {
 export function fieldSpec(field) {
     return field.type === Kind.List ? `${field.type}[${field.maxItems}]` : field.type;
 }
-/** Each declared key's type specification, keyed by name. */
-export function declaredTypes(schema) {
-    const out = {};
-    for (const name of declaredKeys(schema))
-        out[name] = fieldSpec(schema.keys[name]);
-    return out;
-}
 /** The whole declared key set as sorted `name type` pairs — the form a refusal quotes back. */
 export function declaredSummary(schema) {
     const names = declaredKeys(schema);
@@ -229,10 +222,5 @@ export function marshal(doc) {
 /** The canonical JSON size in UTF-8 bytes, used for cap enforcement. */
 export function size(doc) {
     return byteLength(marshal(doc));
-}
-/** Re-renders a stored document in the canonical form `marshal` produces. Normalizes
- * formatting only; number digits are unchanged. */
-export function canonicalize(raw) {
-    return marshal(unmarshal(raw));
 }
 //# sourceMappingURL=schema.js.map

@@ -21,9 +21,12 @@ interface PiMessage {
     toolCallId?: unknown;
     isError?: unknown;
 }
+/** Precedes O_t when it is carried as text. */
+export declare const OBSERVATION_PREAMBLE = "The result of your last action:\n\n";
 /**
  * [Σ, newest user turn, last N complete cycles]. `sigma` is Σ's JSON text. When the trailing
- * window is dropped (N=0, or it cannot be paired), the newest user turn still follows Σ.
+ * window is dropped (N=0, or it cannot be paired), Σ is followed by the newest user turn and
+ * O_t as text, so the latest observation, a rejected patch's error included, stays in the prompt.
  */
 export declare function paperMessages(sigma: string, cycles: number, messages: readonly PiMessage[], timestamp: number): {
     messages: PiMessage[];

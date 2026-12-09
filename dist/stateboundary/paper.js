@@ -27,9 +27,43 @@ export const PATCH_REJECTED = "state_patch rejected; Σ is unchanged";
 const REJECTION_MESSAGE_TYPE = "pi-state-patch-rejected";
 /** Stop reasons of an assistant message whose tool calls pi does not run. */
 const INCOMPLETE = new Set(["error", "aborted", "length"]);
+/** Precedes O_t when it is carried as text. */
+export const OBSERVATION_PREAMBLE = "The result of your last action:\n\n";
+/** A message's text: string content, or its text parts joined by newlines. */
+function contentText(content) {
+    if (typeof content === "string")
+        return content;
+    if (!Array.isArray(content))
+        return "";
+    return content
+        .map((part) => part?.text)
+        .filter((text) => typeof text === "string")
+        .join("\n");
+}
+/** The index of the last message with `role`, or -1. */
+function lastIndexOfRole(messages, role) {
+    for (let i = messages.length - 1; i >= 0; i--)
+        if (messages[i].role === role)
+            return i;
+    return -1;
+}
+/** O_t as text: the messages after the last assistant message (tool results, a rejection
+ * message), when that assistant message follows the newest user message; else undefined. */
+function latestObservation(messages) {
+    const lastAssistant = lastIndexOfRole(messages, "assistant");
+    if (lastAssistant < lastIndexOfRole(messages, "user"))
+        return undefined;
+    const text = messages
+        .slice(lastAssistant + 1)
+        .map((m) => contentText(m.content))
+        .filter((t) => t !== "")
+        .join("\n\n");
+    return text === "" ? undefined : text;
+}
 /**
  * [Σ, newest user turn, last N complete cycles]. `sigma` is Σ's JSON text. When the trailing
- * window is dropped (N=0, or it cannot be paired), the newest user turn still follows Σ.
+ * window is dropped (N=0, or it cannot be paired), Σ is followed by the newest user turn and
+ * O_t as text, so the latest observation, a rejected patch's error included, stays in the prompt.
  */
 export function paperMessages(sigma, cycles, messages, timestamp) {
     const plan = boundaryMessages(sigma, cycles, messages, timestamp);
@@ -37,7 +71,14 @@ export function paperMessages(sigma, cycles, messages, timestamp) {
     if (plan.messages.length > 1)
         return { messages: plan.messages, ...narrowed };
     const newestUser = messages.filter((m) => m.role === "user").at(-1);
-    return { messages: newestUser === undefined ? plan.messages : [...plan.messages, newestUser], ...narrowed };
+    const observation = latestObservation(messages);
+    const out = [...plan.messages];
+    if (newestUser !== undefined)
+        out.push(newestUser);
+    if (observation !== undefined) {
+        out.push({ role: "user", content: OBSERVATION_PREAMBLE + observation, timestamp });
+    }
+    return { messages: out, ...narrowed };
 }
 /**
  * Registers the paper-mode handlers:

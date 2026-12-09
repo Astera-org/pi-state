@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileState } from "../src/backend/index.js";
 import { installPiState, type PiExtensionAPI } from "../src/entrypoint/index.js";
-import { PATCH_REJECTED, STATE_WINDOW_PREAMBLE } from "../src/stateboundary/index.js";
+import { OBSERVATION_PREAMBLE, PATCH_REJECTED, STATE_WINDOW_PREAMBLE } from "../src/stateboundary/index.js";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -166,6 +166,26 @@ describe("one step: the state patch and the action in one reply", () => {
 		await step(pi, reply('{"step":9999999999999999}', ["a"]));
 		expect(await sigmaInContext(pi)).toBe('{"step":9999999999999999}');
 	});
+});
+
+test("a rejection reaches the next prompt of a resumed session whose transcript holds an unanswered call", async () => {
+	const pi = await installed();
+	const { final, blocked } = await step(pi, reply('{"nope":1}', ["b"]));
+	// The resumed transcript: an aborted first run left call z unanswered.
+	const held = [
+		userMsg("first"),
+		{
+			role: "assistant",
+			content: [{ type: "toolCall", id: "z", name: "read", arguments: {} }],
+			stopReason: "aborted",
+		},
+		userMsg("continue"),
+		final,
+		{ ...toolResultMsg("b"), content: [{ type: "text", text: blocked[0]! }], isError: true },
+	];
+	const { messages } = (await pi.emit("context", { messages: held })) as { messages: Array<{ content: unknown }> };
+	expect(messages.at(-1)!.content).toBe(`${OBSERVATION_PREAMBLE}${blocked[0]}`);
+	expect(blocked[0]).toMatch(new RegExp(`^${PATCH_REJECTED}`));
 });
 
 describe("Σ persists in the file backend", () => {

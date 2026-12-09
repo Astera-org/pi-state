@@ -67,8 +67,6 @@ export declare function schemaCap(schema: Schema): number;
 export declare function declaredKeys(schema: Schema): string[];
 /** The kind, with a list's maxItems in brackets, e.g. `list[8]`. */
 export declare function fieldSpec(field: Field): string;
-/** Each declared key's type specification, keyed by name. */
-export declare function declaredTypes(schema: Schema): Record<string, string>;
 /** The whole declared key set as sorted `name type` pairs — the form a refusal quotes back. */
 export declare function declaredSummary(schema: Schema): string;
 /** Throws AgentStateSchemaError unless the schema is well-formed: `maxStateBytes` not
@@ -90,7 +88,4 @@ export declare function unmarshal(raw: string): DocObject;
 export declare function marshal(doc: DocObject | null | undefined): string;
 /** The canonical JSON size in UTF-8 bytes, used for cap enforcement. */
 export declare function size(doc: DocObject): number;
-/** Re-renders a stored document in the canonical form `marshal` produces. Normalizes
- * formatting only; number digits are unchanged. */
-export declare function canonicalize(raw: string): string;
 //# sourceMappingURL=schema.d.ts.map

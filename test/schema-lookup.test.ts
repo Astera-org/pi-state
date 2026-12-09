@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { declaredKeys, declaredTypes, MAX_DESC_BYTES } from "../src/agentstate/index.js";
+import { declaredKeys, fieldSpec, MAX_DESC_BYTES } from "../src/agentstate/index.js";
 import { defaultSchema } from "../src/entrypoint/defaultschema.js";
 import { installPiState } from "../src/entrypoint/index.js";
 import { resolveSchema } from "../src/entrypoint/loadschema.js";
@@ -120,7 +120,7 @@ describe("the built-in default schema", () => {
 		const schema = defaultSchema();
 		expect(schema.maxStateBytes).toBeUndefined();
 		expect(declaredKeys(schema)).toEqual(DEFAULT_KEYS);
-		expect(declaredTypes(schema)).toEqual({
+		expect(Object.fromEntries(declaredKeys(schema).map((k) => [k, fieldSpec(schema.keys[k]!)]))).toEqual({
 			objective: "string",
 			plan: "list[8]",
 			findings: "list[16]",

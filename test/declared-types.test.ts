@@ -1,10 +1,9 @@
-// Each declared key's type is published alongside its name (declaredTypes, fieldSpec),
-// and refusals list declared keys with their types.
+// Each declared key's type spec (fieldSpec), and refusals that list declared keys with
+// their types.
 
 import { describe, expect, test } from "vitest";
 import {
 	declaredKeys,
-	declaredTypes,
 	type Field,
 	fieldSpec,
 	merge,
@@ -51,14 +50,9 @@ function valueForPublishedSpec(spec: string): string {
 // For every declared key, a value built from the published spec is accepted by merge.
 test("declared types are enough to write an accepted patch", () => {
 	const schema = declaredTypesSchema();
-	const types = declaredTypes(schema);
-
-	expect(Object.keys(types)).toHaveLength(Object.keys(schema.keys).length);
-	for (const name of declaredKeys(schema)) {
-		expect(types).toHaveProperty(name);
-	}
-
-	const fields = declaredKeys(schema).map((name) => `${JSON.stringify(name)}:${valueForPublishedSpec(types[name])}`);
+	const fields = declaredKeys(schema).map(
+		(name) => `${JSON.stringify(name)}:${valueForPublishedSpec(fieldSpec(schema.keys[name]!))}`,
+	);
 	const raw = `{${fields.join(",")}}`;
 	const got = merge(undefined, patch(raw), schema);
 	expect(Object.keys(got)).toHaveLength(Object.keys(schema.keys).length);
@@ -77,9 +71,6 @@ test("field spec names the kind and a list's bound", () => {
 	for (const [field, want] of cases) {
 		expect(fieldSpec(field)).toBe(want);
 	}
-	// declaredTypes orders its keys sorted, so its serialization is deterministic.
-	const want = `{"blocked":"bool","decided":"string","findings":"object","score":"number","shelf_ids":"list[4]"}`;
-	expect(JSON.stringify(declaredTypes(declaredTypesSchema()))).toBe(want);
 });
 
 // validateSchema refuses a key whose kind has no spec spelling.

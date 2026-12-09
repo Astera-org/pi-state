@@ -5,6 +5,7 @@ import { describe, expect, test } from "vitest";
 import { type DocObject, marshal, merge, parsePatch, type Schema } from "../src/agentstate/index.js";
 import {
 	installPaperMode,
+	OBSERVATION_PREAMBLE,
 	PAPER_CONTRACT,
 	PATCH_REJECTED,
 	type PaperStore,
@@ -131,6 +132,37 @@ describe("paperMessages", () => {
 		expect(out.messages.map((m) => m.role)).toEqual(["user", "user"]);
 		expect(out.messages[1]).toBe(held[0]);
 		expect(out.narrowed).toMatch(/no matching tool result/);
+	});
+
+	test("when an earlier unanswered call prevents pairing, carries the latest observation as text after the user turn", () => {
+		// A resumed session: the first run was aborted with its call unanswered.
+		const aborted = { ...callsMsg(["z", "read"]), stopReason: "aborted" };
+		const rejection = `${PATCH_REJECTED} and this tool call did not run: bad`;
+		const result = { ...toolRes("x"), content: [{ type: "text", text: rejection }], isError: true };
+		const held = [user("first"), aborted, user("continue"), callsMsg(["x", "read"]), result];
+		const out = paperMessages(sigma, 1, held, 1);
+		expect(out.narrowed).toMatch(/call z .* no matching tool result/);
+		expect(out.messages.slice(1)).toEqual([
+			held[2],
+			{ role: "user", content: OBSERVATION_PREAMBLE + rejection, timestamp: 1 },
+		]);
+	});
+
+	test("carries a rejection message after a reply without an action as the latest observation", () => {
+		const aborted = { ...callsMsg(["z", "read"]), stopReason: "aborted" };
+		const retry = { role: "custom", customType: "pi-state-patch-rejected", content: `${PATCH_REJECTED}: bad` };
+		const held = [user("first"), aborted, user("continue"), reply("Done."), retry];
+		expect(paperMessages(sigma, 1, held, 1).messages.at(-1)).toEqual({
+			role: "user",
+			content: `${OBSERVATION_PREAMBLE}${PATCH_REJECTED}: bad`,
+			timestamp: 1,
+		});
+	});
+
+	test("carries no observation before the run's first action", () => {
+		const aborted = { ...callsMsg(["z", "read"]), stopReason: "aborted" };
+		const held = [user("first"), aborted, toolRes("y"), user("continue")];
+		expect(paperMessages(sigma, 1, held, 1).messages.slice(1)).toEqual([held[3]]);
 	});
 
 	test("returns Σ alone when there is no user turn and no cycles", () => {

@@ -2,8 +2,6 @@
 // it takes a stored document and a patch and answers with the document that should
 // replace it, or a refusal naming exactly what was wrong.
 
-export type { Carriage } from "./carriage.js";
-export { carriesNothing, isEmptyValue, readCarriage } from "./carriage.js";
 export {
 	AgentStateSchemaError,
 	MalformedPatchError,
@@ -21,13 +19,11 @@ export { merge } from "./merge.js";
 export { canonicalNumber, MAX_NUMBER_BYTES } from "./number.js";
 export type { Field, Schema } from "./schema.js";
 export {
-	canonicalize,
 	DEFAULT_AUTO_MAX_STATE_BYTES_PERCENT,
 	DEFAULT_BYTES_PER_TOKEN,
 	DEFAULT_MAX_STATE_BYTES,
 	declaredKeys,
 	declaredSummary,
-	declaredTypes,
 	fieldSpec,
 	Kind,
 	MAX_DESC_BYTES,

@@ -1,7 +1,7 @@
 export type { PairedCycle, PairingRefusal, PairingShape } from "./pairing.js";
 export { pairCycles } from "./pairing.js";
 export type { PaperDeps, PaperStore } from "./paper.js";
-export { installPaperMode, PAPER_CONTRACT, PATCH_REJECTED, paperMessages } from "./paper.js";
+export { installPaperMode, OBSERVATION_PREAMBLE, PAPER_CONTRACT, PATCH_REJECTED, paperMessages } from "./paper.js";
 export type { BoundaryAPI, BoundaryPlan } from "./stateboundary.js";
 export { boundaryMessages, segmentCycles, sigmaMessage, stateBoundaryNotInstalled } from "./stateboundary.js";
 export type { StateWindowCondition, StateWindowConfig, StateWindowOff, StateWindowOptions, } from "./statewindow.js";
