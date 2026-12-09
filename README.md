@@ -179,10 +179,10 @@ written relative to the working directory.
 
 **Paper mode.** On every model call, the `context` event returns the newest user message
 and one user message holding Σ, read from the state file, under `## Current state (Σ)` (no
-Σ yet shows `{}`), then, after the run's first action, the latest observation under `## Latest
-observation`: the text and images of the messages after the last assistant message (the
-tool result, or the rejection of a reply without a tool call), without that assistant
-message. Earlier actions, results and reasoning are not sent. The system prompt gets a
+Σ yet shows `{}`), then the latest observation under `## Latest observation`: the text and
+images of the last reply's tool result or, for a reply without a tool call, of the rejection
+that retries it, without that reply; absent until a reply has one. Earlier actions, results
+and reasoning, and messages other extensions add, are not sent. The system prompt gets a
 contract and the patch schema appended (`before_agent_start`): earlier turns are not shown,
 and each reply is one step, a `state_patch` block and exactly one tool call.
 `session_before_compact` cancels `pi`'s compaction.

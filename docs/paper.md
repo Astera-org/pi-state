@@ -34,7 +34,7 @@ The method pi-state implements.
 | --- | --- |
 | P (Eq. 2) | `pi`'s system prompt with the state contract and the patch schema appended (`before_agent_start`), the tool catalog, and the newest user message; constant within a turn |
 | Σ_t (Eq. 2) | Σ as JSON under `## Current state (Σ)`, in one user message after the newest user message; `context` returns only these two, and `pi` restores the system prompt and the tool catalog |
-| O_t (Eq. 2) | under `## Latest observation` in the same user message: the text and images of the messages after the last assistant message (the last action's result, or the error that retries a message without an action), without that message; absent before the run's first action |
+| O_t (Eq. 2) | under `## Latest observation` in the same user message, the text and images of the outcome of the last assistant message after the newest user message, without that assistant message: its tool call's result, or, for a message without a tool call, the error that retries it, which can precede the run's first action; absent when there is no outcome. No other message is sent |
 | R_t (Eq. 3) | the assistant message's text and thinking; never in a later prompt |
 | ΔΣ_t, a_t (Eq. 3) | ΔΣ_t: the one fenced `state_patch` block in the assistant message's text, its fences on lines of their own, read and removed at `message_end`; a message without one carries `{}`. a_t: the message's first native tool call; later tool calls are removed at `message_end`, before `pi` runs tools (`src/stateboundary/step.ts`) |
 | final step | a message without a tool call: its ΔΣ_t is applied and the run ends, as the reference applies the patch of its `finish` step (core:215, 234) |

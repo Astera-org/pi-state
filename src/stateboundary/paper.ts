@@ -46,6 +46,7 @@ interface PiMessage {
 	stopReason?: unknown;
 	toolCallId?: unknown;
 	isError?: unknown;
+	customType?: unknown;
 }
 
 /** A message's non-empty text blocks and its image blocks, by reference; string content
@@ -65,20 +66,39 @@ function lastIndexOfRole(messages: readonly PiMessage[], role: string): number {
 	return -1;
 }
 
+/** The id of the first tool call in an assistant message's content (a_t's), or undefined. */
+function actionId(content: unknown): unknown {
+	if (!Array.isArray(content)) return undefined;
+	const action = content.find((block) => (block as { type?: unknown } | null)?.type === "toolCall");
+	return (action as { id?: unknown } | undefined)?.id;
+}
+
+/** The outcome of the assistant message at `reply`: the result of its tool call or, for a
+ * message without one, the rejection that retries it; undefined when neither follows it. */
+function outcome(messages: readonly PiMessage[], reply: number): PiMessage | undefined {
+	const id = actionId(messages[reply]!.content);
+	return messages
+		.slice(reply + 1)
+		.find((m) =>
+			id === undefined
+				? m.role === "custom" && m.customType === REJECTION_MESSAGE_TYPE
+				: m.role === "toolResult" && m.toolCallId === id,
+		);
+}
+
 /**
  * The context of one model call: the newest user message, then one user message holding Σ_t
- * under STATE_HEADING and, after the run's first action, O_t under OBSERVATION_HEADING. O_t is
- * the text and images of the messages after the last assistant message (a_t's result, or the
- * rejection of a reply without an action), without that assistant message. `sigma` is Σ_t's
- * JSON text.
+ * under STATE_HEADING and O_t under OBSERVATION_HEADING. O_t is the text and images of the
+ * outcome of the last assistant message after the newest user message, without that assistant
+ * message; absent when it has none. No other message is sent. `sigma` is Σ_t's JSON text.
  */
 export function paperMessages(sigma: string, messages: readonly PiMessage[], timestamp: number): PiMessage[] {
 	const task = lastIndexOfRole(messages, "user");
-	const lastReply = lastIndexOfRole(messages, "assistant");
+	const reply = lastIndexOfRole(messages, "assistant");
+	const observation = reply > task ? outcome(messages, reply) : undefined;
 	const content: unknown[] = [{ type: "text", text: `${STATE_HEADING}\n\`\`\`json\n${sigma}\n\`\`\`` }];
-	if (lastReply > task && lastReply < messages.length - 1) {
-		const observation = messages.slice(lastReply + 1).flatMap((m) => contentBlocks(m.content));
-		content.push({ type: "text", text: OBSERVATION_HEADING }, ...observation);
+	if (observation !== undefined) {
+		content.push({ type: "text", text: OBSERVATION_HEADING }, ...contentBlocks(observation.content));
 	}
 	const state = { role: "user", content, timestamp } as PiMessage;
 	return task === -1 ? [state] : [messages[task]!, state];

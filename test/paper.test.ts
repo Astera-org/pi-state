@@ -31,6 +31,11 @@ const toolRes = (id: string, text = `result of ${id}`) => ({
 
 const sigma = '{"step":3}';
 
+/** pi-state's retry message after a reply without an action. */
+const retry = { role: "custom", customType: "pi-state-patch-rejected", content: `${PATCH_REJECTED}: bad` };
+/** A message another extension appends. */
+const notice = { role: "custom", customType: "unrelated-notice", content: "unrelated notice" };
+
 /** The user message carrying Σ_t and, when given, O_t's content blocks. */
 const stateMessage = (sigmaText: string, observation?: unknown[], timestamp = 1) => ({
 	role: "user",
@@ -132,11 +137,30 @@ describe("paperMessages", () => {
 	});
 
 	test("O_t is the rejection message after a reply without an action", () => {
-		const retry = { role: "custom", customType: "pi-state-patch-rejected", content: `${PATCH_REJECTED}: bad` };
 		const held = [user("go"), callsMsg(["a", "read"]), toolRes("a"), reply("Done."), retry];
 		expect(paperMessages(sigma, held, 1)[1]).toEqual(
 			stateMessage(sigma, [{ type: "text", text: `${PATCH_REJECTED}: bad` }]),
 		);
+	});
+
+	test("O_t can be the rejection message before the run's first action", () => {
+		const held = [user("go"), reply("Done."), retry];
+		expect(paperMessages(sigma, held, 1)).toEqual([
+			held[0],
+			stateMessage(sigma, [{ type: "text", text: `${PATCH_REJECTED}: bad` }]),
+		]);
+	});
+
+	test("O_t excludes every other message after the reply", () => {
+		const afterAction = [user("go"), callsMsg(["a", "read"]), notice, toolRes("a"), notice, toolRes("x")];
+		expect(paperMessages(sigma, afterAction, 1)[1]).toEqual(
+			stateMessage(sigma, [{ type: "text", text: "result of a" }]),
+		);
+		const afterRetry = [user("go"), reply("Done."), notice, retry, notice];
+		expect(paperMessages(sigma, afterRetry, 1)[1]).toEqual(
+			stateMessage(sigma, [{ type: "text", text: `${PATCH_REJECTED}: bad` }]),
+		);
+		expect(paperMessages(sigma, [user("go"), reply("Done."), notice], 1)[1]).toEqual(stateMessage(sigma));
 	});
 
 	test("O_t carries the result's images with its text", () => {
@@ -178,13 +202,16 @@ describe("installPaperMode: context", () => {
 			contexts.push(await h.context(held));
 			const message = reply(`reasoning ${i}\n\n\`\`\`state_patch\n{"step":${i}}\n\`\`\``, [`a${i}`]);
 			const replaced = (await h.call("message_end", { message })) as { message?: typeof message } | undefined;
-			held.push(replaced?.message ?? message, toolRes(`a${i}`, `result ${i}`));
+			held.push(replaced?.message ?? message, toolRes(`a${i}`, `result ${i}`), {
+				...notice,
+				content: `notice ${i}`,
+			});
 		}
 		contexts.push(await h.context(held));
 		return contexts;
 	}
 
-	test("each model call's context is (P, Σ_t, O_t) at step 0, step 1 and step n, and nothing earlier", async () => {
+	test("each model call's context is (P, Σ_t, O_t) at step 0, step 1 and step n, and nothing else", async () => {
 		const n = 6;
 		const contexts = await run(n);
 		expect(contexts[0]).toEqual([user("the task"), stateMessage(sigma, undefined, 7)]);
@@ -195,12 +222,24 @@ describe("installPaperMode: context", () => {
 				stateMessage(`{"step":${t - 1}}`, observation, 7),
 			]);
 			const text = JSON.stringify(contexts[t]);
+			expect(text, `step ${t}`).not.toContain("notice");
 			for (let earlier = 0; earlier < t; earlier++) {
 				expect(text, `step ${t}`).not.toContain(`reasoning ${earlier}`);
 				expect(text, `step ${t}`).not.toContain(`"a${earlier}"`);
 				if (earlier < t - 1) expect(text, `step ${t}`).not.toContain(`result ${earlier}"`);
 			}
 		}
+	});
+
+	test("an actionless rejection at step 0 is O_t at step 1", async () => {
+		const h = install();
+		const { final, turnEnd } = await h.step(reply(patchBlock('{"nope":1}')));
+		const entry = (turnEnd as { entries: Array<{ customType: string; content: string }> }).entries[0]!;
+		const message = { role: "custom", customType: entry.customType, content: entry.content, display: true };
+		expect(await h.context([user("the task"), final, message])).toEqual([
+			user("the task"),
+			stateMessage(sigma, [{ type: "text", text: entry.content }], 7),
+		]);
 	});
 
 	test("the context stays the same size at every step", async () => {

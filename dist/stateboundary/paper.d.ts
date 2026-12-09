@@ -22,13 +22,13 @@ interface PiMessage {
     stopReason?: unknown;
     toolCallId?: unknown;
     isError?: unknown;
+    customType?: unknown;
 }
 /**
  * The context of one model call: the newest user message, then one user message holding Σ_t
- * under STATE_HEADING and, after the run's first action, O_t under OBSERVATION_HEADING. O_t is
- * the text and images of the messages after the last assistant message (a_t's result, or the
- * rejection of a reply without an action), without that assistant message. `sigma` is Σ_t's
- * JSON text.
+ * under STATE_HEADING and O_t under OBSERVATION_HEADING. O_t is the text and images of the
+ * outcome of the last assistant message after the newest user message, without that assistant
+ * message; absent when it has none. No other message is sent. `sigma` is Σ_t's JSON text.
  */
 export declare function paperMessages(sigma: string, messages: readonly PiMessage[], timestamp: number): PiMessage[];
 /** Σ storage. `ctx` is the context pi passes to the handler. */
