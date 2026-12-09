@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileState } from "../src/backend/index.js";
 import { installPiState, type PiExtensionAPI } from "../src/entrypoint/index.js";
-import { OBSERVATION_PREAMBLE, PATCH_REJECTED, STATE_WINDOW_PREAMBLE } from "../src/stateboundary/index.js";
+import { OBSERVATION_HEADING, PATCH_REJECTED, STATE_HEADING } from "../src/stateboundary/index.js";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -29,11 +29,6 @@ function fakePi(): PiExtensionAPI & {
 }
 
 const userMsg = (text: string) => ({ role: "user", content: text, timestamp: 1 });
-const callMsg = (id: string) => ({
-	role: "assistant",
-	content: [{ type: "toolCall", id, name: "read", arguments: {} }],
-	timestamp: 1,
-});
 const toolResultMsg = (id: string) => ({
 	role: "toolResult",
 	toolCallId: id,
@@ -75,9 +70,9 @@ async function step(pi: ReturnType<typeof fakePi>, message: ReturnType<typeof re
 /** The Σ text the next model call's context carries. */
 async function sigmaInContext(pi: ReturnType<typeof fakePi>, ctx: unknown = {}): Promise<string> {
 	const { messages } = (await pi.emit("context", { messages: [userMsg("go")] }, ctx)) as {
-		messages: Array<{ content: string }>;
+		messages: Array<{ content: Array<{ text: string }> }>;
 	};
-	return messages[0]!.content.slice(STATE_WINDOW_PREAMBLE.length);
+	return messages[1]!.content[0]!.text.slice(`${STATE_HEADING}\n\`\`\`json\n`.length, -"\n```".length);
 }
 
 /** The system prompt `before_agent_start` returns for `base`. */
@@ -168,25 +163,25 @@ describe("one step: the state patch and the action in one reply", () => {
 	});
 });
 
-test("a rejection reaches the next prompt of a resumed session whose transcript holds an unanswered call", async () => {
+test("a rejected patch's error is the next prompt's observation, after the task and Σ", async () => {
 	const pi = await installed();
+	await step(pi, reply('{"objective":"ship it"}', ["a"]));
 	const { final, blocked } = await step(pi, reply('{"nope":1}', ["b"]));
-	// The resumed transcript: an aborted first run left call z unanswered.
 	const held = [
-		userMsg("first"),
-		{
-			role: "assistant",
-			content: [{ type: "toolCall", id: "z", name: "read", arguments: {} }],
-			stopReason: "aborted",
-		},
-		userMsg("continue"),
+		userMsg("go"),
+		reply('{"objective":"ship it"}', ["a"]),
+		toolResultMsg("a"),
 		final,
 		{ ...toolResultMsg("b"), content: [{ type: "text", text: blocked[0]! }], isError: true },
 	];
 	const { messages } = (await pi.emit("context", { messages: held })) as { messages: Array<{ content: unknown }> };
-	expect(messages.at(-1)!.content).toEqual([
-		{ type: "text", text: OBSERVATION_PREAMBLE },
-		{ type: "text", text: blocked[0] },
+	expect(messages.map((m) => m.content)).toEqual([
+		"go",
+		[
+			{ type: "text", text: `${STATE_HEADING}\n\`\`\`json\n{"objective":"ship it"}\n\`\`\`` },
+			{ type: "text", text: OBSERVATION_HEADING },
+			{ type: "text", text: blocked[0] },
+		],
 	]);
 	expect(blocked[0]).toMatch(new RegExp(`^${PATCH_REJECTED}`));
 });
@@ -246,27 +241,6 @@ describe("installation", () => {
 		expect(prompt).toMatch(/^base\n\n.*```state_patch/s);
 		expect(prompt).toContain('"objective":{"type":["string","null"]}');
 		expect(prompt).toContain("at most 64 bytes");
-	});
-
-	test("defaults to one trailing cycle, and PI_STATE_WINDOW_CYCLES sets more", async () => {
-		const held = [userMsg("go"), callMsg("a"), toolResultMsg("a"), callMsg("b"), toolResultMsg("b")];
-		const projectWith = async (env: NodeJS.ProcessEnv) =>
-			((await (await installed(env)).emit("context", { messages: held })) as { messages: unknown[] }).messages;
-		expect((await projectWith({})).length).toBe(4);
-		expect((await projectWith({ PI_STATE_WINDOW_CYCLES: "2" })).length).toBe(6);
-	});
-
-	test("PI_STATE_WINDOW_CYCLES=0 installs nothing: the window must keep the latest observation", async () => {
-		const pi = fakePi();
-		const logs: string[] = [];
-		await installPiState(pi, {
-			schemaPath,
-			statePath,
-			env: { PI_STATE_WINDOW_CYCLES: "0" },
-			log: (m) => logs.push(m),
-		});
-		expect(pi.handlers).toEqual([]);
-		expect(logs.some((l) => l.includes("[condition=cycles fault=yes]"))).toBe(true);
 	});
 
 	test("cancels pi's compaction", async () => {

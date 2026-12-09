@@ -1,17 +1,16 @@
 /**
- * Paper mode: the prompt is rebuilt on every model call as [Σ, newest user turn, last N
- * complete tool cycles], and each assistant message is one step: a state patch ΔΣ_t and one
- * action a_t (step.ts). ΔΣ_t is applied at `message_end`, before a_t runs. A message without
- * a tool call is the final step: its ΔΣ_t is applied and the run ends.
- * pi's transcript keeps every message; only the per-call context is projected.
+ * Paper mode: every model call's context is A_t = (P, Σ_t, O_t) (§3, Eq. 2), rebuilt from the
+ * newest user message (the task, part of P), Σ_t and O_t; nothing from earlier steps. Each
+ * assistant message is one step: a state patch ΔΣ_t and one action a_t (step.ts). ΔΣ_t is
+ * applied at `message_end`, before a_t runs. A message without a tool call is the final step:
+ * its ΔΣ_t is applied and the run ends. pi's transcript keeps every message.
  *
- * Paper terms: P is the system prompt (PAPER_CONTRACT and the patch schema appended),
- * Σ_t is the Σ message, O_t is the trailing cycles.
+ * P is also the system prompt with PAPER_CONTRACT and the patch schema appended, and the tool
+ * catalog; pi restores both after `context`.
  */
-import { boundaryMessages } from "./stateboundary.js";
 import { readStep } from "./step.js";
 export const PAPER_CONTRACT = "You are an execution agent working from a persisted state Σ. You do NOT see earlier turns: " +
-    "each model call shows only Σ (the first message), the user's request, and the latest tool results. " +
+    "each model call shows only the user's request, Σ, and the result of your last action. " +
     "Everything else has been discarded.\n\n" +
     "Each reply is one step: your reasoning, then one state patch, then exactly one tool call. " +
     "Write the patch as a JSON object in a fenced block tagged state_patch, e.g.\n\n" +
@@ -23,12 +22,14 @@ export const PAPER_CONTRACT = "You are an execution agent working from a persist
     "and you reply again. Only the first tool call of a reply runs. A reply without a tool call ends the task.";
 /** Prefixes the error a rejected patch returns as the next observation. */
 export const PATCH_REJECTED = "state_patch rejected; Σ is unchanged";
+/** Heads Σ_t in the user message that carries Σ_t and O_t. */
+export const STATE_HEADING = "## Current state (Σ)";
+/** Heads O_t in the user message that carries Σ_t and O_t. */
+export const OBSERVATION_HEADING = "## Latest observation";
 /** `customType` of the message that carries a rejection when the reply had no action. */
 const REJECTION_MESSAGE_TYPE = "pi-state-patch-rejected";
 /** Stop reasons of an assistant message whose tool calls pi does not run. */
 const INCOMPLETE = new Set(["error", "aborted", "length"]);
-/** The first block of the user message that carries O_t. */
-export const OBSERVATION_PREAMBLE = "The result of your last action:";
 /** A message's non-empty text blocks and its image blocks, by reference; string content
  * becomes one text block. */
 function contentBlocks(content) {
@@ -48,42 +49,28 @@ function lastIndexOfRole(messages, role) {
             return i;
     return -1;
 }
-/** O_t as content blocks: the text and images of the messages after the last assistant
- * message (tool results, a rejection message), when that assistant message follows the newest
- * user message; else undefined. */
-function latestObservation(messages) {
-    const lastAssistant = lastIndexOfRole(messages, "assistant");
-    if (lastAssistant < lastIndexOfRole(messages, "user"))
-        return undefined;
-    const blocks = messages.slice(lastAssistant + 1).flatMap((m) => contentBlocks(m.content));
-    return blocks.length === 0 ? undefined : blocks;
-}
 /**
- * [Σ, newest user turn, last N complete cycles]. `sigma` is Σ's JSON text. When the trailing
- * window is dropped (N=0, or it cannot be paired), Σ is followed by the newest user turn and a
- * user message carrying O_t's text and images, so the latest observation, a rejected patch's
- * error included, stays in the prompt.
+ * The context of one model call: the newest user message, then one user message holding Σ_t
+ * under STATE_HEADING and, after the run's first action, O_t under OBSERVATION_HEADING. O_t is
+ * the text and images of the messages after the last assistant message (a_t's result, or the
+ * rejection of a reply without an action), without that assistant message. `sigma` is Σ_t's
+ * JSON text.
  */
-export function paperMessages(sigma, cycles, messages, timestamp) {
-    const plan = boundaryMessages(sigma, cycles, messages, timestamp);
-    const narrowed = plan.narrowed === undefined ? {} : { narrowed: plan.narrowed };
-    if (plan.messages.length > 1)
-        return { messages: plan.messages, ...narrowed };
-    const newestUser = messages.filter((m) => m.role === "user").at(-1);
-    const observation = latestObservation(messages);
-    const out = [...plan.messages];
-    if (newestUser !== undefined)
-        out.push(newestUser);
-    if (observation !== undefined) {
-        const content = [{ type: "text", text: OBSERVATION_PREAMBLE }, ...observation];
-        out.push({ role: "user", content, timestamp });
+export function paperMessages(sigma, messages, timestamp) {
+    const task = lastIndexOfRole(messages, "user");
+    const lastReply = lastIndexOfRole(messages, "assistant");
+    const content = [{ type: "text", text: `${STATE_HEADING}\n\`\`\`json\n${sigma}\n\`\`\`` }];
+    if (lastReply > task && lastReply < messages.length - 1) {
+        const observation = messages.slice(lastReply + 1).flatMap((m) => contentBlocks(m.content));
+        content.push({ type: "text", text: OBSERVATION_HEADING }, ...observation);
     }
-    return { messages: out, ...narrowed };
+    const state = { role: "user", content, timestamp };
+    return task === -1 ? [state] : [messages[task], state];
 }
 /**
  * Registers the paper-mode handlers:
  * - `before_agent_start`: appends the contract and the patch schema to the system prompt;
- * - `context`: the projection;
+ * - `context`: the projection (paperMessages);
  * - `message_end` of an assistant message: the step. ΔΣ_t is applied; the patch block and every
  *   tool call after the first are removed;
  * - after a rejected ΔΣ_t, the error is the next observation (§7): `tool_call` blocks a_t, and
@@ -92,8 +79,7 @@ export function paperMessages(sigma, cycles, messages, timestamp) {
  *   `turn_end` appends the error as a message and continues the run;
  * - `session_before_compact`: cancels pi's compaction (§3: no history).
  */
-export function installPaperMode(pi, config, store, deps = {}) {
-    const log = deps.log ?? ((message) => console.error(message));
+export function installPaperMode(pi, store, deps = {}) {
     const now = deps.now ?? Date.now;
     /** The latest assistant message's rejection, with its action's id when it had one. */
     let rejected;
@@ -102,10 +88,7 @@ export function installPaperMode(pi, config, store, deps = {}) {
     }));
     pi.on("context", async (event, ctx) => {
         const held = event.messages;
-        const projected = paperMessages(await store.read(ctx), config.cycles, held, now());
-        if (projected.narrowed !== undefined)
-            log(`[pi-state] trailing cycles dropped: ${projected.narrowed}`);
-        return { messages: projected.messages };
+        return { messages: paperMessages(await store.read(ctx), held, now()) };
     });
     pi.on("message_end", async (event, ctx) => {
         const message = event.message;

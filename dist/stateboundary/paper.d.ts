@@ -1,19 +1,21 @@
 /**
- * Paper mode: the prompt is rebuilt on every model call as [Σ, newest user turn, last N
- * complete tool cycles], and each assistant message is one step: a state patch ΔΣ_t and one
- * action a_t (step.ts). ΔΣ_t is applied at `message_end`, before a_t runs. A message without
- * a tool call is the final step: its ΔΣ_t is applied and the run ends.
- * pi's transcript keeps every message; only the per-call context is projected.
+ * Paper mode: every model call's context is A_t = (P, Σ_t, O_t) (§3, Eq. 2), rebuilt from the
+ * newest user message (the task, part of P), Σ_t and O_t; nothing from earlier steps. Each
+ * assistant message is one step: a state patch ΔΣ_t and one action a_t (step.ts). ΔΣ_t is
+ * applied at `message_end`, before a_t runs. A message without a tool call is the final step:
+ * its ΔΣ_t is applied and the run ends. pi's transcript keeps every message.
  *
- * Paper terms: P is the system prompt (PAPER_CONTRACT and the patch schema appended),
- * Σ_t is the Σ message, O_t is the trailing cycles.
+ * P is also the system prompt with PAPER_CONTRACT and the patch schema appended, and the tool
+ * catalog; pi restores both after `context`.
  */
-import { type BoundaryAPI } from "./stateboundary.js";
-import type { StateWindowConfig } from "./statewindow.js";
 export declare const PAPER_CONTRACT: string;
 /** Prefixes the error a rejected patch returns as the next observation. */
 export declare const PATCH_REJECTED = "state_patch rejected; \u03A3 is unchanged";
-/** Message shape read here; messages pass through by reference. */
+/** Heads Σ_t in the user message that carries Σ_t and O_t. */
+export declare const STATE_HEADING = "## Current state (\u03A3)";
+/** Heads O_t in the user message that carries Σ_t and O_t. */
+export declare const OBSERVATION_HEADING = "## Latest observation";
+/** Message shape read here. */
 interface PiMessage {
     role?: unknown;
     content?: unknown;
@@ -21,18 +23,14 @@ interface PiMessage {
     toolCallId?: unknown;
     isError?: unknown;
 }
-/** The first block of the user message that carries O_t. */
-export declare const OBSERVATION_PREAMBLE = "The result of your last action:";
 /**
- * [Σ, newest user turn, last N complete cycles]. `sigma` is Σ's JSON text. When the trailing
- * window is dropped (N=0, or it cannot be paired), Σ is followed by the newest user turn and a
- * user message carrying O_t's text and images, so the latest observation, a rejected patch's
- * error included, stays in the prompt.
+ * The context of one model call: the newest user message, then one user message holding Σ_t
+ * under STATE_HEADING and, after the run's first action, O_t under OBSERVATION_HEADING. O_t is
+ * the text and images of the messages after the last assistant message (a_t's result, or the
+ * rejection of a reply without an action), without that assistant message. `sigma` is Σ_t's
+ * JSON text.
  */
-export declare function paperMessages(sigma: string, cycles: number, messages: readonly PiMessage[], timestamp: number): {
-    messages: PiMessage[];
-    narrowed?: string;
-};
+export declare function paperMessages(sigma: string, messages: readonly PiMessage[], timestamp: number): PiMessage[];
 /** Σ storage. `ctx` is the context pi passes to the handler. */
 export interface PaperStore {
     /** Σ_t as JSON text. */
@@ -45,12 +43,15 @@ export interface PaperStore {
 }
 export interface PaperDeps {
     now?: () => number;
-    log?: (message: string) => void;
+}
+/** The slice of pi's extension API paper mode drives. */
+export interface BoundaryAPI {
+    on(event: string, handler: (event: unknown, ctx: unknown) => unknown): void;
 }
 /**
  * Registers the paper-mode handlers:
  * - `before_agent_start`: appends the contract and the patch schema to the system prompt;
- * - `context`: the projection;
+ * - `context`: the projection (paperMessages);
  * - `message_end` of an assistant message: the step. ΔΣ_t is applied; the patch block and every
  *   tool call after the first are removed;
  * - after a rejected ΔΣ_t, the error is the next observation (§7): `tool_call` blocks a_t, and
@@ -59,6 +60,6 @@ export interface PaperDeps {
  *   `turn_end` appends the error as a message and continues the run;
  * - `session_before_compact`: cancels pi's compaction (§3: no history).
  */
-export declare function installPaperMode(pi: BoundaryAPI, config: StateWindowConfig, store: PaperStore, deps?: PaperDeps): void;
+export declare function installPaperMode(pi: BoundaryAPI, store: PaperStore, deps?: PaperDeps): void;
 export {};
 //# sourceMappingURL=paper.d.ts.map

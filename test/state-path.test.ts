@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { installPiState } from "../src/entrypoint/index.js";
 import { projectPath } from "../src/entrypoint/projectpaths.js";
 import { resolveStatePath } from "../src/entrypoint/statepath.js";
-import { STATE_WINDOW_PREAMBLE } from "../src/stateboundary/index.js";
+import { STATE_HEADING } from "../src/stateboundary/index.js";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -60,8 +60,10 @@ const resolve = (extra: { statePath?: string; sessionId?: string } = {}) =>
 
 /** Σ as the context projection carries it, read under `ctx`. */
 async function sigmaUnder(emit: Awaited<ReturnType<typeof installedPi>>, ctx: unknown) {
-	const { messages } = (await emit("context", { messages: [] }, ctx)) as { messages: Array<{ content: string }> };
-	return JSON.parse(messages[0]!.content.slice(STATE_WINDOW_PREAMBLE.length));
+	const { messages } = (await emit("context", { messages: [] }, ctx)) as {
+		messages: Array<{ content: Array<{ text: string }> }>;
+	};
+	return JSON.parse(messages[0]!.content[0]!.text.slice(`${STATE_HEADING}\n\`\`\`json\n`.length, -"\n```".length));
 }
 
 /** Applies a patch setting `objective`, as one assistant reply's `message_end`. */

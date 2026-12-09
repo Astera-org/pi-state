@@ -1,17 +1,18 @@
-// Paper mode: per-call projection, the contract, and the step (ΔΣ_t applied before a_t runs),
-// driven through the handlers `installPaperMode` registers on a fake `pi` over an in-memory store.
+// Paper mode: the per-call projection (P, Σ_t, O_t), the contract, and the step (ΔΣ_t applied
+// before a_t runs), driven through the handlers `installPaperMode` registers on a fake `pi` over
+// an in-memory store.
 
 import { describe, expect, test } from "vitest";
 import { type DocObject, marshal, merge, parsePatch, type Schema } from "../src/agentstate/index.js";
 import {
 	installPaperMode,
-	OBSERVATION_PREAMBLE,
+	OBSERVATION_HEADING,
 	PAPER_CONTRACT,
 	PATCH_REJECTED,
 	type PaperStore,
 	paperMessages,
+	STATE_HEADING,
 } from "../src/stateboundary/paper.js";
-import { STATE_WINDOW_PREAMBLE } from "../src/stateboundary/statewindow.js";
 
 const user = (text: string) => ({ role: "user", content: text, timestamp: 1 });
 const callsMsg = (...calls: Array<[id: string, name: string]>) => ({
@@ -19,23 +20,26 @@ const callsMsg = (...calls: Array<[id: string, name: string]>) => ({
 	content: calls.map(([id, name]) => ({ type: "toolCall", id, name, arguments: {} })),
 	timestamp: 1,
 });
-const toolRes = (id: string) => ({
+const toolRes = (id: string, text = `result of ${id}`) => ({
 	role: "toolResult",
 	toolCallId: id,
 	toolName: "read",
-	content: [] as unknown[],
+	content: [{ type: "text", text }] as unknown[],
 	isError: false,
 	timestamp: 1,
 });
 
-/** One user turn followed by `cycles` complete read cycles. */
-const conversation = (cycles: number) => {
-	const out: Array<Record<string, unknown>> = [user("go")];
-	for (let i = 0; i < cycles; i++) out.push(callsMsg([`c${i}`, "read"]), toolRes(`c${i}`));
-	return out;
-};
-
 const sigma = '{"step":3}';
+
+/** The user message carrying Σ_t and, when given, O_t's content blocks. */
+const stateMessage = (sigmaText: string, observation?: unknown[], timestamp = 1) => ({
+	role: "user",
+	content: [
+		{ type: "text", text: `${STATE_HEADING}\n\`\`\`json\n${sigmaText}\n\`\`\`` },
+		...(observation === undefined ? [] : [{ type: "text", text: OBSERVATION_HEADING }, ...observation]),
+	],
+	timestamp,
+});
 
 /** An assistant message: `text`, then one tool call per id. */
 const reply = (text: string, ids: string[] = [], over: Record<string, unknown> = {}) => ({
@@ -63,14 +67,10 @@ function memoryStore() {
 	return { store, sigma: () => marshal(doc) };
 }
 
-function install(cycles = 1) {
+function install() {
 	const handlers = new Map<string, Handler>();
-	const logs: string[] = [];
 	const memory = memoryStore();
-	installPaperMode({ on: (event, handler) => handlers.set(event, handler) }, { cycles }, memory.store, {
-		now: () => 7,
-		log: (m) => logs.push(m),
-	});
+	installPaperMode({ on: (event, handler) => handlers.set(event, handler) }, memory.store, { now: () => 7 });
 	const call = async (event: string, payload: unknown) => handlers.get(event)?.(payload, {});
 	const context = async (messages: unknown[]) =>
 		((await call("context", { messages })) as { messages: unknown[] }).messages;
@@ -103,111 +103,109 @@ function install(cycles = 1) {
 		const turnEnd = await call("turn_end", { message: final, toolResults: [], entries: [] });
 		return { final, outcomes, results, turnEnd };
 	};
-	return { handlers, logs, call, context, roles, step, sigma: memory.sigma };
+	return { handlers, call, context, roles, step, sigma: memory.sigma };
 }
 
 describe("paperMessages", () => {
-	test("returns Σ, the newest user turn and the last N complete cycles", () => {
-		const out = paperMessages(sigma, 2, conversation(4), 1).messages;
-		expect(out.map((m) => m.role)).toEqual(["user", "user", "assistant", "toolResult", "assistant", "toolResult"]);
-		expect(out[0]!.content).toBe(`${STATE_WINDOW_PREAMBLE}{"step":3}`);
+	test("before the first action: the task and Σ_t, no observation", () => {
+		const task = user("go");
+		expect(paperMessages(sigma, [task], 1)).toEqual([task, stateMessage(sigma)]);
 	});
 
-	test("with N=0 returns Σ and the newest user turn only", () => {
-		const out = paperMessages(sigma, 0, conversation(3), 1).messages;
-		expect(out.map((m) => m.role)).toEqual(["user", "user"]);
-		expect(out[1]).toMatchObject({ content: "go" });
-	});
-
-	test("selects the newest of several user turns", () => {
-		const held = [user("first"), ...conversation(1), user("second"), callsMsg(["z", "read"]), toolRes("z")];
-		const out = paperMessages(sigma, 1, held, 1).messages;
-		expect(out.map((m) => m.content)).toContain("second");
-		expect(out.map((m) => m.content)).not.toContain("first");
-	});
-
-	test("falls back to Σ and the newest user turn, with the reason, when the tail cannot be paired", () => {
-		const held = [user("go"), callsMsg(["a", "read"]), toolRes("a"), callsMsg(["b", "read"])];
-		const out = paperMessages(sigma, 2, held, 1);
-		expect(out.messages.map((m) => m.role)).toEqual(["user", "user"]);
-		expect(out.messages[1]).toBe(held[0]);
-		expect(out.narrowed).toMatch(/no matching tool result/);
-	});
-
-	test("when an earlier unanswered call prevents pairing, carries the latest observation after the user turn", () => {
-		// A resumed session: the first run was aborted with its call unanswered.
-		const aborted = { ...callsMsg(["z", "read"]), stopReason: "aborted" };
-		const rejection = `${PATCH_REJECTED} and this tool call did not run: bad`;
-		const result = { ...toolRes("x"), content: [{ type: "text", text: rejection }], isError: true };
-		const held = [user("first"), aborted, user("continue"), callsMsg(["x", "read"]), result];
-		const out = paperMessages(sigma, 1, held, 1);
-		expect(out.narrowed).toMatch(/call z .* no matching tool result/);
-		expect(out.messages.slice(1)).toEqual([
-			held[2],
-			{ role: "user", content: [{ type: "text", text: OBSERVATION_PREAMBLE }, ...result.content], timestamp: 1 },
+	test("after an action: the task, then Σ_t and O_t in one user message, without the action", () => {
+		const held = [user("go"), reply("Reading.", ["a"]), toolRes("a")];
+		expect(paperMessages(sigma, held, 1)).toEqual([
+			held[0],
+			stateMessage(sigma, [{ type: "text", text: "result of a" }]),
 		]);
 	});
 
-	test("carries a rejection message after a reply without an action as the latest observation", () => {
-		const aborted = { ...callsMsg(["z", "read"]), stopReason: "aborted" };
+	test("O_t is only the last action's result", () => {
+		const held = [user("go"), callsMsg(["a", "read"]), toolRes("a"), callsMsg(["b", "read"]), toolRes("b")];
+		expect(paperMessages(sigma, held, 1)[1]).toEqual(stateMessage(sigma, [{ type: "text", text: "result of b" }]));
+	});
+
+	test("O_t is a rejected patch's error when it is the action's result", () => {
+		const rejection = `${PATCH_REJECTED} and this tool call did not run: bad`;
+		const held = [user("go"), callsMsg(["a", "read"]), { ...toolRes("a", rejection), isError: true }];
+		expect(paperMessages(sigma, held, 1)[1]).toEqual(stateMessage(sigma, [{ type: "text", text: rejection }]));
+	});
+
+	test("O_t is the rejection message after a reply without an action", () => {
 		const retry = { role: "custom", customType: "pi-state-patch-rejected", content: `${PATCH_REJECTED}: bad` };
-		const held = [user("first"), aborted, user("continue"), reply("Done."), retry];
-		expect(paperMessages(sigma, 1, held, 1).messages.at(-1)).toEqual({
-			role: "user",
-			content: [
-				{ type: "text", text: OBSERVATION_PREAMBLE },
-				{ type: "text", text: `${PATCH_REJECTED}: bad` },
-			],
-			timestamp: 1,
-		});
+		const held = [user("go"), callsMsg(["a", "read"]), toolRes("a"), reply("Done."), retry];
+		expect(paperMessages(sigma, held, 1)[1]).toEqual(
+			stateMessage(sigma, [{ type: "text", text: `${PATCH_REJECTED}: bad` }]),
+		);
 	});
 
-	test("carries the observation's images with its text", () => {
-		const aborted = { ...callsMsg(["z", "read"]), stopReason: "aborted" };
+	test("O_t carries the result's images with its text", () => {
 		const image = { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" };
-		const result = { ...toolRes("x"), content: [{ type: "text", text: "Read image file [image/png]" }, image] };
-		const held = [user("first"), aborted, user("continue"), callsMsg(["x", "read"]), result];
-		expect(paperMessages(sigma, 1, held, 1).messages.at(-1)).toEqual({
-			role: "user",
-			content: [
-				{ type: "text", text: OBSERVATION_PREAMBLE },
-				{ type: "text", text: "Read image file [image/png]" },
-				image,
-			],
-			timestamp: 1,
-		});
+		const result = { ...toolRes("a"), content: [{ type: "text", text: "Read image file [image/png]" }, image] };
+		const held = [user("go"), callsMsg(["a", "read"]), result];
+		expect(paperMessages(sigma, held, 1)[1]).toEqual(
+			stateMessage(sigma, [{ type: "text", text: "Read image file [image/png]" }, image]),
+		);
 	});
 
-	test("carries no observation before the run's first action", () => {
-		const aborted = { ...callsMsg(["z", "read"]), stopReason: "aborted" };
-		const held = [user("first"), aborted, toolRes("y"), user("continue")];
-		expect(paperMessages(sigma, 1, held, 1).messages.slice(1)).toEqual([held[3]]);
+	test("the task is the newest user message; a new task has no observation yet", () => {
+		const held = [user("first"), callsMsg(["a", "read"]), toolRes("a"), user("second")];
+		expect(paperMessages(sigma, held, 1)).toEqual([held[3], stateMessage(sigma)]);
 	});
 
-	test("returns Σ alone when there is no user turn and no cycles", () => {
-		expect(paperMessages(sigma, 1, [], 1).messages.length).toBe(1);
+	test("Σ_t alone when there is no user message", () => {
+		expect(paperMessages(sigma, [], 1)).toEqual([stateMessage(sigma)]);
 	});
 
-	test("passes retained messages through by reference", () => {
-		const held = conversation(2);
-		const out = paperMessages(sigma, 1, held, 1).messages;
-		for (const m of out.slice(1)) expect(held.includes(m as Record<string, unknown>)).toBe(true);
+	test("passes the task message through by reference and Σ_t's text unchanged", () => {
+		const held = [user("go")];
+		const out = paperMessages('{"step":9999999999999999}', held, 1);
+		expect(out[0]).toBe(held[0]);
+		expect(out[1]).toEqual(stateMessage('{"step":9999999999999999}'));
 	});
 });
 
 describe("installPaperMode: context", () => {
-	test("projects Σ from the store, the user turn and the trailing cycles", async () => {
-		const h = install(1);
-		const out = await h.context(conversation(3));
-		expect(h.roles(out)).toEqual(["user", "user", "assistant", "toolResult"]);
-		expect((out[0] as { content: string }).content).toBe(STATE_WINDOW_PREAMBLE + sigma);
+	/**
+	 * Runs `n` steps as pi does and returns the context of each model call. Step i's reply holds
+	 * reasoning `reasoning i`, the patch {"step":i} and action `a<i>`, whose result is `result i`.
+	 */
+	async function run(n: number) {
+		const h = install();
+		const held: unknown[] = [user("the task")];
+		const contexts: unknown[][] = [];
+		for (let i = 0; i < n; i++) {
+			contexts.push(await h.context(held));
+			const message = reply(`reasoning ${i}\n\n\`\`\`state_patch\n{"step":${i}}\n\`\`\``, [`a${i}`]);
+			const replaced = (await h.call("message_end", { message })) as { message?: typeof message } | undefined;
+			held.push(replaced?.message ?? message, toolRes(`a${i}`, `result ${i}`));
+		}
+		contexts.push(await h.context(held));
+		return contexts;
+	}
+
+	test("each model call's context is (P, Σ_t, O_t) at step 0, step 1 and step n, and nothing earlier", async () => {
+		const n = 6;
+		const contexts = await run(n);
+		expect(contexts[0]).toEqual([user("the task"), stateMessage(sigma, undefined, 7)]);
+		for (const t of [1, 2, n]) {
+			const observation = [{ type: "text", text: `result ${t - 1}` }];
+			expect(contexts[t], `step ${t}`).toEqual([
+				user("the task"),
+				stateMessage(`{"step":${t - 1}}`, observation, 7),
+			]);
+			const text = JSON.stringify(contexts[t]);
+			for (let earlier = 0; earlier < t; earlier++) {
+				expect(text, `step ${t}`).not.toContain(`reasoning ${earlier}`);
+				expect(text, `step ${t}`).not.toContain(`"a${earlier}"`);
+				if (earlier < t - 1) expect(text, `step ${t}`).not.toContain(`result ${earlier}"`);
+			}
+		}
 	});
 
-	test("falls back to Σ and the user turn on an unpairable tail and logs the reason", async () => {
-		const h = install(2);
-		const out = await h.context([user("go"), callsMsg(["a", "read"])]);
-		expect(h.roles(out)).toEqual(["user", "user"]);
-		expect(h.logs.length).toBe(1);
+	test("the context stays the same size at every step", async () => {
+		const sizes = (await run(8)).slice(1).map((c) => JSON.stringify(c).length);
+		expect(new Set(sizes).size).toBe(1);
 	});
 });
 

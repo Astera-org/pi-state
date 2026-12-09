@@ -28,13 +28,13 @@ The method pi-state implements.
    is retried (§7). The reference instead coerces a non-object patch to `{}` (core:86-88).
 8. Reasoning is discarded after each step (§3.2; App. A.4; core:205).
 
-## pi mapping (target design)
+## pi mapping
 
 | Method | pi |
 | --- | --- |
 | P (Eq. 2) | `pi`'s system prompt with the state contract and the patch schema appended (`before_agent_start`), the tool catalog, and the newest user message; constant within a turn |
-| Σ_t (Eq. 2) | Σ as JSON, in one user message after the newest user message; `context` returns only these two |
-| O_t (Eq. 2) | the last action's result without that action, in the same user message; absent before the first action |
+| Σ_t (Eq. 2) | Σ as JSON under `## Current state (Σ)`, in one user message after the newest user message; `context` returns only these two, and `pi` restores the system prompt and the tool catalog |
+| O_t (Eq. 2) | under `## Latest observation` in the same user message: the text and images of the messages after the last assistant message (the last action's result, or the error that retries a message without an action), without that message; absent before the run's first action |
 | R_t (Eq. 3) | the assistant message's text and thinking; never in a later prompt |
 | ΔΣ_t, a_t (Eq. 3) | ΔΣ_t: the one fenced `state_patch` block in the assistant message's text, its fences on lines of their own, read and removed at `message_end`; a message without one carries `{}`. a_t: the message's first native tool call; later tool calls are removed at `message_end`, before `pi` runs tools (`src/stateboundary/step.ts`) |
 | final step | a message without a tool call: its ΔΣ_t is applied and the run ends, as the reference applies the patch of its `finish` step (core:215, 234) |
@@ -48,7 +48,6 @@ The method pi-state implements.
 | --- | --- |
 | ΔΣ_t is a fenced `state_patch` block in the message text and a_t a native tool call, not one JSON object with `state_patch` and `action` (App. A.4) | Default without measurement. The alternative is a single `step` tool with required `state_patch` and `action` (`{tool, args}`) arguments, the App. A.4 format. The share of outputs with a valid patch and exactly one action was not measured for either form: Qwen 4 35B-A3B (`astera/qwen4-35b-a3b`) was unreachable from the build environment |
 | a message without a `state_patch` block applies `{}`; App. A.4 requires one in every reply | the reference does the same (core:86-88) |
-| the prompt carries the newest user message and the last N ≥ 1 complete tool cycles after it (`PI_STATE_WINDOW_CYCLES`, default 1), which resend earlier actions and the text beside them (§3, Eq. 2); when the transcript cannot be cut into complete cycles (e.g. a resumed session holding an unanswered call), the cycles are dropped and O_t, its text and images, follows the newest user message in one user message | the Σ_t and O_t rows above are the target projection; either form keeps O_t, including a rejected ΔΣ_t's error, in the prompt |
 | a `null` member of an object value deletes that member and is not stored: `{"x":{"y":null}}` onto `{}` gives `{"x":{}}`, where the reference gives `{"x":{"y":null}}` (core:44-52). A list is stored as given, `null` items and members included (`[null,{"y":null}]`), as in the reference | Eq. 4 leaves it open; in an object, `null` means deletion at every depth (JSON Merge Patch, RFC 7396); a list replaces the stored value wholesale and is not merged |
 
 ## Claims
