@@ -8,14 +8,7 @@ a `state_commit`, this extension replaces the transcript with durable JSON state
 
 - Paper: [SKILL.state: Scalable Long-Horizon Agent Skills](https://arxiv.org/html/2608.26263)
 - Reference implementation: [ASSERT-KTH/replication-structured-state-extraction](https://github.com/ASSERT-KTH/replication-structured-state-extraction)
-
-Mapping to the paper:
-
-- Σ is the paper's execution state.
-- `state_commit` is the paper's state patch (dict merge; `null` deletes a key).
-- Transcript replacement is the bounded prompt of the opt-in `boundary` mode.
-- In `paper` mode (below, the default), P is the system prompt with the state contract appended, Σ_t is
-  the Σ message, and O_t is the trailing tool cycles after the newest user message.
+- The method, its mapping to pi, and deviations from it: [docs/paper.md](docs/paper.md)
 
 ## Install
 
