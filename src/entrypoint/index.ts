@@ -9,7 +9,7 @@ import {
 	installPaperMode,
 	type PaperStore,
 	stateBoundaryNotInstalled,
-	stateWindowSetting,
+	stateWindowOff,
 } from "../stateboundary/index.js";
 import { applyAutoMaxStateBytes, contextWindowFromModelHolder, contextWindowTokensFromEnv } from "./autocap.js";
 import { paperOptionsFromEnv } from "./env.js";
@@ -39,7 +39,7 @@ export interface PiStateOptions {
 
 /**
  * Installs the state loop: paper mode over the file backend. Logs and installs nothing when
- * the kill switch or the cycle count refuses.
+ * the kill switch refuses.
  */
 export async function installPiState(pi: PiExtensionAPI, opts: PiStateOptions = {}): Promise<void> {
 	const env = opts.env ?? process.env;
@@ -53,9 +53,9 @@ export async function installPiState(pi: PiExtensionAPI, opts: PiStateOptions = 
 	// Install-time resolution: before a session starts, only the env var is available.
 	applyAutoMaxStateBytes(schema, declaredMaxStateBytes, contextWindowTokensFromEnv(env), log);
 
-	const setting = stateWindowSetting(paperOptionsFromEnv(env));
-	if ("condition" in setting) {
-		log(stateBoundaryNotInstalled(setting));
+	const off = stateWindowOff(paperOptionsFromEnv(env));
+	if (off !== undefined) {
+		log(stateBoundaryNotInstalled(off));
 		return;
 	}
 	// The version of Σ each state file's latest prompt carried. A patch commits against it, so
@@ -75,7 +75,7 @@ export async function installPiState(pi: PiExtensionAPI, opts: PiStateOptions = 
 		},
 		schema: () => patchSchemaText(schema),
 	};
-	installPaperMode(pi, setting, store, { log });
+	installPaperMode(pi, store);
 	pi.on("session_start", (_event, ctx) => {
 		// A model's contextWindow takes precedence over the env var (see autocap.ts).
 		const contextWindowTokens = contextWindowFromModelHolder(ctx) ?? contextWindowTokensFromEnv(env);

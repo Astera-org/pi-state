@@ -1,30 +1,7 @@
 /**
- * State-loop configuration, the Σ preamble, and exact member extraction from JSON text.
- * Malformed configuration disables the mode.
+ * The state loop's kill switch, and exact member extraction from JSON text. An unrecognized
+ * kill switch disables the mode.
  */
-/** The trailing tool-cycle depth used when N is not configured. Constant; Σ carries anything older. */
-export const DEFAULT_TOOL_CYCLES = 1;
-/** Maximum trailing cycles. At roughly 500–2000 tokens per cycle, 20 cycles occupy 10–40k tokens. */
-export const MAX_TOOL_CYCLES = 20;
-/** Precedes Σ in the prompt. */
-export const STATE_WINDOW_PREAMBLE = "Your durable working state Σ. Earlier turns of this run are not in this prompt; what follows is what survives of them.\n\n";
-const CYCLES_PATTERN = /^[0-9]+$/;
-/**
- * Parses a base-10 integer in 1..MAX_TOOL_CYCLES; at least one cycle keeps the latest
- * observation, including a rejected patch's error, in the prompt. Unset or empty uses
- * DEFAULT_TOOL_CYCLES. Invalid values, including surrounding whitespace, return null
- * and disable the mode; values are never clamped.
- */
-export function parseToolCycles(raw) {
-    if (raw === undefined || raw === "")
-        return DEFAULT_TOOL_CYCLES;
-    if (!CYCLES_PATTERN.test(raw))
-        return null;
-    const n = Number.parseInt(raw, 10);
-    if (!Number.isInteger(n) || n < 1 || n > MAX_TOOL_CYCLES)
-        return null;
-    return n;
-}
 const KILL_SWITCH_AFFIRMATIVES = new Set(["1", "true", "yes", "on"]);
 const KILL_SWITCH_NEGATIVES = new Set(["0", "false", "no", "off"]);
 /**
@@ -47,27 +24,27 @@ function quoted(raw) {
         return "(unset)";
     return JSON.stringify(raw.length > MAX_QUOTED ? `${raw.slice(0, MAX_QUOTED)}…` : raw);
 }
-/** The mode's configuration, or the condition that turned it off. */
-export function stateWindowSetting(options) {
+/** Why the kill switch turns the mode off, or undefined when it allows it. */
+export function stateWindowOff(options) {
     const kill = killSwitch(options.killSwitch);
-    if (kill !== "allow") {
-        return {
-            condition: "kill-switch",
-            fault: kill === "unrecognized",
-            reason: kill === "off"
-                ? `killSwitch=${quoted(options.killSwitch)} — the operator kill switch is off, so the state loop is not installed`
-                : `killSwitch=${quoted(options.killSwitch)} is not one of 1/true/yes/on; the kill switch refuses every value it does not recognize`,
-        };
-    }
-    const cycles = parseToolCycles(options.cycles);
-    if (cycles === null) {
-        return {
-            condition: "cycles",
-            fault: true,
-            reason: `cycles=${quoted(options.cycles)} is not a plain base-10 integer in 1..${MAX_TOOL_CYCLES}`,
-        };
-    }
-    return { cycles };
+    if (kill === "allow")
+        return undefined;
+    return {
+        fault: kill === "unrecognized",
+        reason: kill === "off"
+            ? `killSwitch=${quoted(options.killSwitch)} — the operator kill switch is off, so the state loop is not installed`
+            : `killSwitch=${quoted(options.killSwitch)} is not one of 1/true/yes/on; the kill switch refuses every value it does not recognize`,
+    };
+}
+/** Prefix of the install-time refusal report. */
+const STATE_BOUNDARY_SOURCE = "pi-state-loop";
+/**
+ * Install-time refusal report. `[condition=… fault=…]` is parsed from stderr;
+ * the leading text is for display. fault=false identifies an operator-set kill switch.
+ */
+export function stateBoundaryNotInstalled(off) {
+    const lead = off.fault ? "state loop NOT INSTALLED" : "state loop off by operator configuration";
+    return `[${STATE_BOUNDARY_SOURCE}] ${lead} [condition=kill-switch fault=${off.fault ? "yes" : "no"}]: ${off.reason}`;
 }
 /**
  * The exact bytes of a top-level member's value in a JSON object text, or null when the text

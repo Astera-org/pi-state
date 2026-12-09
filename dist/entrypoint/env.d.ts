@@ -4,9 +4,6 @@ import type { StateWindowOptions } from "../stateboundary/index.js";
  * Negative (0/false/no/off) disables it. Unrecognized values refuse installation.
  */
 export declare const ENV_STATE_LOOP = "PI_STATE_LOOP";
-/** N, the number of trailing tool cycles kept alongside Σ. Unset means
- * `DEFAULT_TOOL_CYCLES`; see `parseToolCycles` for the parsing contract. */
-export declare const ENV_STATE_WINDOW_CYCLES = "PI_STATE_WINDOW_CYCLES";
 /** The active model's context window, in tokens, for auto sizing a schema with no
  * `maxStateBytes` (see `../agentstate/schema.ts`). Used when `pi` has not reported a
  * model; a model reported at `session_start`/`model_select` takes precedence (see

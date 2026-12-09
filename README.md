@@ -1,9 +1,9 @@
 # pi-state
 
 State compression for [`pi`](https://github.com/earendil-works/pi). On every model call,
-this extension replaces the context with durable JSON state (Sigma, `Σ`), the newest user
-turn, and trailing tool cycles. Each assistant reply is one step: a state patch, merged into
-Σ before the reply's one tool call runs.
+this extension replaces the context with the newest user turn, durable JSON state (Sigma,
+`Σ`), and the result of the last tool call. Each assistant reply is one step: a state patch,
+merged into Σ before the reply's one tool call runs.
 
 ## Background
 
@@ -42,7 +42,7 @@ tool call:
 ```
 ````
 
-The next model call's context starts with the merged Σ, and the state file holds it.
+The next model call's context carries the merged Σ, and the state file holds it.
 
 To confirm the prompt is bounded, watch per-request token usage in `--mode json` (the
 `usage` field on `message_update`/`message_end`): input tokens do not grow with
@@ -98,10 +98,10 @@ fails installation:
 ```
 
 The agent updates Σ with the state patch in each reply, and on every model call
-`pi-state` builds the prompt as `[Σ, the newest user turn, the last few trailing tool
-cycles]` (see `src/entrypoint` and `src/stateboundary` below). No environment
-variables are required; see **Environment variables** under `src/entrypoint` to tune or
-disable it.
+`pi-state` builds the prompt as the system prompt, the newest user turn, and one message
+holding Σ and the last tool call's result (see `src/entrypoint` and `src/stateboundary`
+below). No environment variables are required; see **Environment variables** under
+`src/entrypoint` to tune or disable it.
 
 ## `src/agentstate`
 
@@ -174,15 +174,15 @@ written relative to the working directory.
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `PI_STATE_LOOP` | the state loop's on/off switch. Kill-switch semantics: unset or a recognized affirmative (`1`/`true`/`yes`/`on`) leaves it **on**; a recognized negative (`0`/`false`/`no`/`off`) turns it off; anything else is unrecognized and also refuses (fail closed) | **on** |
-| `PI_STATE_WINDOW_CYCLES` | N, the number of trailing tool cycles kept alongside Σ (1–20); the last cycle carries the latest tool result. Any other value refuses installation | `1` |
 | `PI_CODING_AGENT_DIR` | pi's agent directory; the per-project schema and per-session state files above live in its `pi-state/` subdirectory | `~/.pi/agent` |
 | `PI_STATE_CONTEXT_WINDOW_TOKENS` | a manual stopgap for auto sizing (below): the active model's context window, in tokens, on a `pi` this entrypoint cannot otherwise learn it from | unset |
 
-**Paper mode.** On every model call, the `context` event returns `[Σ message, newest user
-message, last N complete tool cycles]`, with Σ read from the state file; no Σ yet shows
-`{}`. A trailing window that cannot be paired is dropped; the prompt is then Σ, the user
-message, and one user message carrying the text and images of the latest observation (the
-tool results or rejection after the last assistant message). The system prompt gets a
+**Paper mode.** On every model call, the `context` event returns the newest user message
+and one user message holding Σ, read from the state file, under `## Current state (Σ)` (no
+Σ yet shows `{}`), then the latest observation under `## Latest observation`: the text and
+images of the last reply's tool result or, for a reply without a tool call, of the rejection
+that retries it, without that reply; absent until a reply has one. Earlier actions, results
+and reasoning, and messages other extensions add, are not sent. The system prompt gets a
 contract and the patch schema appended (`before_agent_start`): earlier turns are not shown,
 and each reply is one step, a `state_patch` block and exactly one tool call.
 `session_before_compact` cancels `pi`'s compaction.
@@ -223,7 +223,7 @@ If neither source resolves, the cap is `DEFAULT_MAX_STATE_BYTES` (4096).
 
 **Installation failures.** Unreadable or invalid schema files and a missing explicit
 `schemaPath` throw. Missing default schema files use the lookup fallback. A disabled or
-invalid kill switch or a cycle count outside 1–20 logs to stderr and installs nothing.
+invalid kill switch logs to stderr and installs nothing.
 
 ## Development
 

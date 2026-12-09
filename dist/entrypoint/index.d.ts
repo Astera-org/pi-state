@@ -19,7 +19,7 @@ export interface PiStateOptions {
 }
 /**
  * Installs the state loop: paper mode over the file backend. Logs and installs nothing when
- * the kill switch or the cycle count refuses.
+ * the kill switch refuses.
  */
 export declare function installPiState(pi: PiExtensionAPI, opts?: PiStateOptions): Promise<void>;
 export default installPiState;

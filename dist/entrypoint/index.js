@@ -3,7 +3,7 @@
 // merged by `../agentstate` before the message's action runs.
 import { marshal, parsePatch } from "../agentstate/index.js";
 import { commitFileState, readFileState } from "../backend/index.js";
-import { installPaperMode, stateBoundaryNotInstalled, stateWindowSetting, } from "../stateboundary/index.js";
+import { installPaperMode, stateBoundaryNotInstalled, stateWindowOff, } from "../stateboundary/index.js";
 import { applyAutoMaxStateBytes, contextWindowFromModelHolder, contextWindowTokensFromEnv } from "./autocap.js";
 import { paperOptionsFromEnv } from "./env.js";
 import { resolveSchema } from "./loadschema.js";
@@ -11,7 +11,7 @@ import { patchSchemaText } from "./patchschema.js";
 import { stateLocator } from "./statepath.js";
 /**
  * Installs the state loop: paper mode over the file backend. Logs and installs nothing when
- * the kill switch or the cycle count refuses.
+ * the kill switch refuses.
  */
 export async function installPiState(pi, opts = {}) {
     const env = opts.env ?? process.env;
@@ -23,9 +23,9 @@ export async function installPiState(pi, opts = {}) {
     const declaredMaxStateBytes = schema.maxStateBytes;
     // Install-time resolution: before a session starts, only the env var is available.
     applyAutoMaxStateBytes(schema, declaredMaxStateBytes, contextWindowTokensFromEnv(env), log);
-    const setting = stateWindowSetting(paperOptionsFromEnv(env));
-    if ("condition" in setting) {
-        log(stateBoundaryNotInstalled(setting));
+    const off = stateWindowOff(paperOptionsFromEnv(env));
+    if (off !== undefined) {
+        log(stateBoundaryNotInstalled(off));
         return;
     }
     // The version of Σ each state file's latest prompt carried. A patch commits against it, so
@@ -45,7 +45,7 @@ export async function installPiState(pi, opts = {}) {
         },
         schema: () => patchSchemaText(schema),
     };
-    installPaperMode(pi, setting, store, { log });
+    installPaperMode(pi, store);
     pi.on("session_start", (_event, ctx) => {
         // A model's contextWindow takes precedence over the env var (see autocap.ts).
         const contextWindowTokens = contextWindowFromModelHolder(ctx) ?? contextWindowTokensFromEnv(env);
