@@ -238,3 +238,6 @@ npm run build   # emit dist/
 `pi install git:...` runs no build step (dev dependencies are omitted and the package has
 no runtime dependencies to trigger `prepare`). Run `npm run build` and commit the result
 with any change under `src/`; CI fails if `dist/` and `src/` disagree.
+
+`bench/` measures `pi` with and without pi-state and judges the claims in
+[docs/paper.md](docs/paper.md); see [bench/README.md](bench/README.md).

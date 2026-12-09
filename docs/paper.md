@@ -48,9 +48,13 @@ The method pi-state implements.
 | --- | --- |
 | ΔΣ_t is a fenced `state_patch` block in the message text and a_t a native tool call, not one JSON object with `state_patch` and `action` (App. A.4) | Default without measurement. The alternative is a single `step` tool with required `state_patch` and `action` (`{tool, args}`) arguments, the App. A.4 format. The share of outputs with a valid patch and exactly one action was not measured for either form: Qwen 4 35B-A3B (`astera/qwen4-35b-a3b`) was unreachable from the build environment |
 | a message without a `state_patch` block applies `{}`; App. A.4 requires one in every reply | the reference does the same (core:86-88) |
+| there is no O_0: an initial observation can only be part of the newest user message, which P holds, so every prompt of the run repeats it; the reference passes O_0 apart from P and shows it once, as the first latest observation (core:176, 195, 203) | `pi` starts a run from a user message, and O_t is the outcome of an assistant message; pi-state cannot tell an observation in the user message from the task. The Warehouse measurement (`bench/`) starts this way: event #1 is the run's first user message |
 | a `null` member of an object value deletes that member and is not stored: `{"x":{"y":null}}` onto `{}` gives `{"x":{}}`, where the reference gives `{"x":{"y":null}}` (core:44-52). A list is stored as given, `null` items and members included (`[null,{"y":null}]`), as in the reference | Eq. 4 leaves it open; in an object, `null` means deletion at every depth (JSON Merge Patch, RFC 7396); a list replaces the stored value wholesale and is not merged |
 
 ## Claims
+
+Measured in [bench/results.md](../bench/results.md); how the measurement differs from Table 1's setup:
+[bench/README.md](../bench/README.md).
 
 - Table 1 (Warehouse, Gemini-3-Flash, T = 10–200): accuracy ≥ every baseline at every T (0.94 vs
   ≤ 0.88 at T = 200); mean prompt 1,736–1,905 chars at every T; 122,384 total tokens vs ≥ 2,608,755

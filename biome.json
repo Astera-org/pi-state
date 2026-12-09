@@ -21,7 +21,15 @@
 		"lineWidth": 120
 	},
 	"files": {
-		"includes": ["src/**/*.ts", "test/**/*.ts", "*.ts", "!**/node_modules/**/*", "!**/.repos/**/*", "!**/dist/**/*"]
+		"includes": [
+			"src/**/*.ts",
+			"test/**/*.ts",
+			"bench/**/*.ts",
+			"*.ts",
+			"!**/node_modules/**/*",
+			"!**/.repos/**/*",
+			"!**/dist/**/*"
+		]
 	},
 	"vcs": {
 		"enabled": true,
