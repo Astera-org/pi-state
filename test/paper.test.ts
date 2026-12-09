@@ -134,7 +134,7 @@ describe("paperMessages", () => {
 		expect(out.narrowed).toMatch(/no matching tool result/);
 	});
 
-	test("when an earlier unanswered call prevents pairing, carries the latest observation as text after the user turn", () => {
+	test("when an earlier unanswered call prevents pairing, carries the latest observation after the user turn", () => {
 		// A resumed session: the first run was aborted with its call unanswered.
 		const aborted = { ...callsMsg(["z", "read"]), stopReason: "aborted" };
 		const rejection = `${PATCH_REJECTED} and this tool call did not run: bad`;
@@ -144,7 +144,7 @@ describe("paperMessages", () => {
 		expect(out.narrowed).toMatch(/call z .* no matching tool result/);
 		expect(out.messages.slice(1)).toEqual([
 			held[2],
-			{ role: "user", content: OBSERVATION_PREAMBLE + rejection, timestamp: 1 },
+			{ role: "user", content: [{ type: "text", text: OBSERVATION_PREAMBLE }, ...result.content], timestamp: 1 },
 		]);
 	});
 
@@ -154,7 +154,26 @@ describe("paperMessages", () => {
 		const held = [user("first"), aborted, user("continue"), reply("Done."), retry];
 		expect(paperMessages(sigma, 1, held, 1).messages.at(-1)).toEqual({
 			role: "user",
-			content: `${OBSERVATION_PREAMBLE}${PATCH_REJECTED}: bad`,
+			content: [
+				{ type: "text", text: OBSERVATION_PREAMBLE },
+				{ type: "text", text: `${PATCH_REJECTED}: bad` },
+			],
+			timestamp: 1,
+		});
+	});
+
+	test("carries the observation's images with its text", () => {
+		const aborted = { ...callsMsg(["z", "read"]), stopReason: "aborted" };
+		const image = { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" };
+		const result = { ...toolRes("x"), content: [{ type: "text", text: "Read image file [image/png]" }, image] };
+		const held = [user("first"), aborted, user("continue"), callsMsg(["x", "read"]), result];
+		expect(paperMessages(sigma, 1, held, 1).messages.at(-1)).toEqual({
+			role: "user",
+			content: [
+				{ type: "text", text: OBSERVATION_PREAMBLE },
+				{ type: "text", text: "Read image file [image/png]" },
+				image,
+			],
 			timestamp: 1,
 		});
 	});

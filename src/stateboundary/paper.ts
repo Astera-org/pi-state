@@ -44,17 +44,18 @@ interface PiMessage {
 	isError?: unknown;
 }
 
-/** Precedes O_t when it is carried as text. */
-export const OBSERVATION_PREAMBLE = "The result of your last action:\n\n";
+/** The first block of the user message that carries O_t. */
+export const OBSERVATION_PREAMBLE = "The result of your last action:";
 
-/** A message's text: string content, or its text parts joined by newlines. */
-function contentText(content: unknown): string {
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content
-		.map((part) => (part as { text?: unknown } | null)?.text)
-		.filter((text): text is string => typeof text === "string")
-		.join("\n");
+/** A message's non-empty text blocks and its image blocks, by reference; string content
+ * becomes one text block. */
+function contentBlocks(content: unknown): unknown[] {
+	if (typeof content === "string") return content === "" ? [] : [{ type: "text", text: content }];
+	if (!Array.isArray(content)) return [];
+	return content.filter((part) => {
+		const block = (part ?? {}) as { type?: unknown; text?: unknown };
+		return block.type === "image" || (block.type === "text" && typeof block.text === "string" && block.text !== "");
+	});
 }
 
 /** The index of the last message with `role`, or -1. */
@@ -63,23 +64,21 @@ function lastIndexOfRole(messages: readonly PiMessage[], role: string): number {
 	return -1;
 }
 
-/** O_t as text: the messages after the last assistant message (tool results, a rejection
- * message), when that assistant message follows the newest user message; else undefined. */
-function latestObservation(messages: readonly PiMessage[]): string | undefined {
+/** O_t as content blocks: the text and images of the messages after the last assistant
+ * message (tool results, a rejection message), when that assistant message follows the newest
+ * user message; else undefined. */
+function latestObservation(messages: readonly PiMessage[]): unknown[] | undefined {
 	const lastAssistant = lastIndexOfRole(messages, "assistant");
 	if (lastAssistant < lastIndexOfRole(messages, "user")) return undefined;
-	const text = messages
-		.slice(lastAssistant + 1)
-		.map((m) => contentText(m.content))
-		.filter((t) => t !== "")
-		.join("\n\n");
-	return text === "" ? undefined : text;
+	const blocks = messages.slice(lastAssistant + 1).flatMap((m) => contentBlocks(m.content));
+	return blocks.length === 0 ? undefined : blocks;
 }
 
 /**
  * [Σ, newest user turn, last N complete cycles]. `sigma` is Σ's JSON text. When the trailing
- * window is dropped (N=0, or it cannot be paired), Σ is followed by the newest user turn and
- * O_t as text, so the latest observation, a rejected patch's error included, stays in the prompt.
+ * window is dropped (N=0, or it cannot be paired), Σ is followed by the newest user turn and a
+ * user message carrying O_t's text and images, so the latest observation, a rejected patch's
+ * error included, stays in the prompt.
  */
 export function paperMessages(
 	sigma: string,
@@ -95,7 +94,8 @@ export function paperMessages(
 	const out = [...plan.messages];
 	if (newestUser !== undefined) out.push(newestUser);
 	if (observation !== undefined) {
-		out.push({ role: "user", content: OBSERVATION_PREAMBLE + observation, timestamp } as PiMessage);
+		const content = [{ type: "text", text: OBSERVATION_PREAMBLE }, ...observation];
+		out.push({ role: "user", content, timestamp } as PiMessage);
 	}
 	return { messages: out, ...narrowed };
 }

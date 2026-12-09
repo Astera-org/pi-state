@@ -181,11 +181,11 @@ written relative to the working directory.
 **Paper mode.** On every model call, the `context` event returns `[Σ message, newest user
 message, last N complete tool cycles]`, with Σ read from the state file; no Σ yet shows
 `{}`. A trailing window that cannot be paired is dropped; the prompt is then Σ, the user
-message, and the latest observation (the tool results or rejection after the last assistant
-message) as text. The system prompt gets a contract and the patch schema appended
-(`before_agent_start`): earlier turns are not shown, and each reply is one step, a
-`state_patch` block and exactly one tool call. `session_before_compact` cancels `pi`'s
-compaction.
+message, and one user message carrying the text and images of the latest observation (the
+tool results or rejection after the last assistant message). The system prompt gets a
+contract and the patch schema appended (`before_agent_start`): earlier turns are not shown,
+and each reply is one step, a `state_patch` block and exactly one tool call.
+`session_before_compact` cancels `pi`'s compaction.
 
 At `message_end`, each assistant reply is read as one step:
 

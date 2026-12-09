@@ -184,7 +184,10 @@ test("a rejection reaches the next prompt of a resumed session whose transcript 
 		{ ...toolResultMsg("b"), content: [{ type: "text", text: blocked[0]! }], isError: true },
 	];
 	const { messages } = (await pi.emit("context", { messages: held })) as { messages: Array<{ content: unknown }> };
-	expect(messages.at(-1)!.content).toBe(`${OBSERVATION_PREAMBLE}${blocked[0]}`);
+	expect(messages.at(-1)!.content).toEqual([
+		{ type: "text", text: OBSERVATION_PREAMBLE },
+		{ type: "text", text: blocked[0] },
+	]);
 	expect(blocked[0]).toMatch(new RegExp(`^${PATCH_REJECTED}`));
 });
 
