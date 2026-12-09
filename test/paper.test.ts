@@ -74,17 +74,33 @@ function install(cycles = 1) {
 	const context = async (messages: unknown[]) =>
 		((await call("context", { messages })) as { messages: unknown[] }).messages;
 	const roles = (messages: unknown[]) => messages.map((m) => (m as { role: string }).role);
-	/** Runs `message` as pi does: `message_end`, then `tool_call` for each tool call left in it. */
-	const step = async (message: ReturnType<typeof reply>) => {
+	/**
+	 * Runs one turn as pi does: `message_end` of `message`; per tool call left in it, `tool_call`
+	 * (skipped when `preflight` is set: pi answers the call itself with that error), its result's
+	 * `message_end`; then `turn_end`. Returns each call's `tool_call` outcome and final result text.
+	 */
+	const step = async (message: ReturnType<typeof reply>, preflight?: string) => {
 		const replaced = (await call("message_end", { message })) as { message?: typeof message } | undefined;
 		const final = replaced?.message ?? message;
 		const outcomes: Record<string, unknown> = {};
+		const results: Record<string, string> = {};
 		for (const block of final.content) {
 			if (block.type !== "toolCall") continue;
 			const id = (block as { id: string }).id;
-			outcomes[id] = await call("tool_call", { toolName: "read", toolCallId: id, input: {} });
+			let text = preflight;
+			if (text === undefined) {
+				const outcome = (await call("tool_call", { toolName: "read", toolCallId: id, input: {} })) as
+					| { reason: string }
+					| undefined;
+				outcomes[id] = outcome;
+				text = outcome?.reason ?? "ok";
+			}
+			const result = { role: "toolResult", toolCallId: id, content: [{ type: "text", text }], isError: false };
+			const end = (await call("message_end", { message: result })) as { message?: typeof result } | undefined;
+			results[id] = (end?.message ?? result).content.map((c) => c.text).join("\n");
 		}
-		return { final, outcomes };
+		const turnEnd = await call("turn_end", { message: final, toolResults: [], entries: [] });
+		return { final, outcomes, results, turnEnd };
 	};
 	return { handlers, logs, call, context, roles, step, sigma: memory.sigma };
 }
@@ -136,16 +152,17 @@ describe("installPaperMode: context", () => {
 		expect((out[0] as { content: string }).content).toBe(STATE_WINDOW_PREAMBLE + sigma);
 	});
 
-	test("keeps only Σ and the user turn at N=0", async () => {
-		const h = install(0);
-		expect(h.roles(await h.context(conversation(3)))).toEqual(["user", "user"]);
-	});
-
 	test("falls back to Σ and the user turn on an unpairable tail and logs the reason", async () => {
 		const h = install(2);
 		const out = await h.context([user("go"), callsMsg(["a", "read"])]);
 		expect(h.roles(out)).toEqual(["user", "user"]);
 		expect(h.logs.length).toBe(1);
+	});
+});
+
+describe("installPaperMode: compaction", () => {
+	test("cancels pi's compaction", async () => {
+		expect(await install().call("session_before_compact", { reason: "threshold" })).toEqual({ cancel: true });
 	});
 });
 
@@ -185,7 +202,7 @@ describe("installPaperMode: step", () => {
 		expect(h.sigma()).toBe(sigma);
 	});
 
-	test("an invalid patch leaves Σ unchanged and blocks the action with the error", async () => {
+	test("an invalid patch leaves Σ unchanged, blocks the action, and its error is the action's result", async () => {
 		const cases: Array<[patch: string, error: RegExp]> = [
 			['{"nope":"x"}', /not declared/],
 			['{"step":"three"}', /declared number/],
@@ -195,11 +212,13 @@ describe("installPaperMode: step", () => {
 		];
 		for (const [patch, error] of cases) {
 			const h = install();
-			const { outcomes } = await h.step(reply(patchBlock(patch), ["a"]));
+			const { outcomes, results, turnEnd } = await h.step(reply(patchBlock(patch), ["a"]));
 			const outcome = outcomes.a as { block: boolean; reason: string };
 			expect(outcome.block, patch).toBe(true);
-			expect(outcome.reason.startsWith(`${PATCH_REJECTED}: `), patch).toBe(true);
+			expect(outcome.reason.startsWith(`${PATCH_REJECTED} and this tool call did not run: `), patch).toBe(true);
 			expect(outcome.reason, patch).toMatch(error);
+			expect(results.a, patch).toBe(outcome.reason);
+			expect(turnEnd, patch).toBeUndefined();
 			expect(h.sigma(), patch).toBe(sigma);
 		}
 	});
@@ -226,17 +245,49 @@ describe("installPaperMode: step", () => {
 		expect((await h.step(reply(patchBlock("{}"), ["b"]))).outcomes).toEqual({ b: undefined });
 	});
 
-	test("an invalid patch in a reply without an action is logged", async () => {
+	test("a rejection reaches the action's result when pi answers the call before tool_call", async () => {
 		const h = install();
-		await h.step(reply(patchBlock('{"nope":1}')));
-		expect(h.logs).toEqual([expect.stringContaining(PATCH_REJECTED)]);
+		const { results } = await h.step(reply(patchBlock('{"nope":1}'), ["a"]), "Tool no_such_tool not found");
+		expect(results.a).toMatch(
+			new RegExp(`^${PATCH_REJECTED} and this tool call did not run: .*\nTool no_such_tool not found$`),
+		);
 		expect(h.sigma()).toBe(sigma);
 	});
 
-	test("a valid patch in a reply without an action is merged", async () => {
+	test("an accepted step's result is left as pi produced it", async () => {
 		const h = install();
-		await h.step(reply(patchBlock('{"step":4}')));
+		const { results } = await h.step(reply(patchBlock("{}"), ["a"]), "Tool no_such_tool not found");
+		expect(results.a).toBe("Tool no_such_tool not found");
+	});
+
+	test("an invalid patch in a reply without an action is retried with the error as the next message", async () => {
+		const h = install();
+		const { turnEnd } = await h.step(reply(patchBlock('{"nope":1}')));
+		expect(turnEnd).toEqual({
+			entries: [
+				{
+					type: "custom_message",
+					customType: "pi-state-patch-rejected",
+					content: expect.stringMatching(new RegExp(`^${PATCH_REJECTED}: .*not declared`)),
+					display: true,
+				},
+			],
+			continue: true,
+		});
+		expect(h.sigma()).toBe(sigma);
+		expect((await h.step(reply(patchBlock('{"step":4}')))).turnEnd).toBeUndefined();
+	});
+
+	test("a reply without an action is the final step: its valid patch is merged and the run ends", async () => {
+		const h = install();
+		expect((await h.step(reply(patchBlock('{"step":4}')))).turnEnd).toBeUndefined();
 		expect(h.sigma()).toBe('{"step":4}');
+	});
+
+	test("a blank patch block blocks the action", async () => {
+		const h = install();
+		const { outcomes } = await h.step(reply("```state_patch\n```", ["a"]));
+		expect(outcomes.a).toMatchObject({ block: true, reason: expect.stringContaining("empty") });
 	});
 
 	test("a reply pi does not run (error, aborted, length) applies nothing and is not replaced", async () => {

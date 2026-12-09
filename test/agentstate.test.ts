@@ -77,6 +77,25 @@ test("merge: refuses an undeclared key", () => {
 	expect(() => merge({ objective: "x" }, patch(`{"history":["a"]}`), schema())).toThrow();
 });
 
+// Membership is an own-property lookup: an Object.prototype name is not a declared key.
+test("merge: refuses an undeclared key named like an Object.prototype member", () => {
+	for (const key of ["toString", "constructor", "hasOwnProperty"]) {
+		expect(() => merge(undefined, patch(`{"${key}":null}`), schema()), key).toThrow(UnknownKeyError);
+		expect(() => merge(undefined, patch(`{"${key}":"x"}`), schema()), key).toThrow(UnknownKeyError);
+	}
+});
+
+// `__proto__` would set a prototype instead of a member, so no document may hold it.
+test("parsePatch refuses a __proto__ key at any depth", () => {
+	expect(() => parsePatch(`{"__proto__":"x"}`)).toThrow(/__proto__/);
+	expect(() => parsePatch(`{"findings":{"__proto__":{"a":1}}}`)).toThrow(/__proto__/);
+});
+
+// A nested null deletes; it is never stored, also where nothing was there to delete.
+test("merge: a nested null onto an absent object is not stored", () => {
+	expect(render(merge(undefined, patch(`{"findings":{"y":null}}`), schema()))).toBe(`{"findings":{}}`);
+});
+
 // The closed key set applies to the patch only; a stored key the schema does not declare
 // is kept.
 test("merge: carries undeclared stored keys through", () => {

@@ -134,8 +134,18 @@ with a version counter; `readFileState` returns the "before the first commit" sh
 
 Writes acquire a fixed temp path (`<path>.tmp`) with exclusive creation (`O_EXCL`),
 then atomically rename it onto the state file. Readers see complete files. The temp
-file serializes concurrent commits: each writer re-reads the document under the lock
-and merges onto it.
+file serializes concurrent commits: each writer re-reads the version under the lock
+and refuses a stale version.
+
+A compare-and-set names the version it read; a mismatch is refused with:
+
+```
+commit named version 3 and the stored version is 4: this agent state commit was decided
+against a version that has since changed — read the current state and retry
+```
+
+`src/entrypoint` commits each patch against the version of Σ its prompt carried, so a
+patch decided against a Σ that another writer has since changed is refused.
 
 ## `src/entrypoint`
 
@@ -164,26 +174,32 @@ written relative to the working directory.
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `PI_STATE_LOOP` | the state loop's on/off switch. Kill-switch semantics: unset or a recognized affirmative (`1`/`true`/`yes`/`on`) leaves it **on**; a recognized negative (`0`/`false`/`no`/`off`) turns it off; anything else is unrecognized and also refuses (fail closed) | **on** |
-| `PI_STATE_WINDOW_CYCLES` | N, the number of trailing tool cycles kept alongside Σ (0–20) | `1` |
+| `PI_STATE_WINDOW_CYCLES` | N, the number of trailing tool cycles kept alongside Σ (1–20); the last cycle carries the latest tool result. Any other value refuses installation | `1` |
 | `PI_CODING_AGENT_DIR` | pi's agent directory; the per-project schema and per-session state files above live in its `pi-state/` subdirectory | `~/.pi/agent` |
 | `PI_STATE_CONTEXT_WINDOW_TOKENS` | a manual stopgap for auto sizing (below): the active model's context window, in tokens, on a `pi` this entrypoint cannot otherwise learn it from | unset |
 
 **Paper mode.** On every model call, the `context` event returns `[Σ message, newest user
 message, last N complete tool cycles]`, with Σ read from the state file; no Σ yet shows
-`{}`. `N=0` keeps Σ and the user message only. A trailing window that cannot be paired
-falls back to Σ and the user message. The system prompt gets a contract and the patch
-schema appended (`before_agent_start`): earlier turns are not shown, and each reply is one
-step, a `state_patch` block and exactly one tool call.
+`{}`. A trailing window that cannot be paired falls back to Σ and the user message. The
+system prompt gets a contract and the patch schema appended (`before_agent_start`):
+earlier turns are not shown, and each reply is one step, a `state_patch` block and exactly
+one tool call. `session_before_compact` cancels `pi`'s compaction.
 
 At `message_end`, each assistant reply is read as one step:
 
-- the `state_patch` block is removed from the reply text, validated against the schema,
-  merged into Σ, checked against the byte cap, and stored; a reply without one is `{}`;
+- the `state_patch` block, its opening and closing fences on lines of their own, is
+  removed from the reply text, validated against the schema, merged into Σ, checked
+  against the byte cap, and stored; a reply without one is `{}`;
 - every tool call after the first is removed, so `pi` runs only the first;
-- an invalid patch (bad JSON, schema or cap violation, two blocks, an unclosed block) leaves
-  Σ unchanged, and `tool_call` blocks the action with the reason
-  `state_patch rejected; Σ is unchanged and this tool call did not run: <error>`, which is
-  the action's result;
+- a rejected patch (bad JSON, an empty block, a schema or cap violation, two blocks, an
+  unclosed block, or a Σ changed since the prompt) leaves Σ unchanged, and its error is the
+  next observation: `tool_call` blocks the action with the reason
+  `state_patch rejected; Σ is unchanged and this tool call did not run: <error>`, and the
+  action's result starts with that reason also when `pi` answers the call itself (unknown
+  tool, invalid arguments);
+- a reply without a tool call is the final step: a valid patch is applied and the run
+  ends; a rejected one is retried, `turn_end` appending `state_patch rejected; Σ is
+  unchanged: <error>` as a message and continuing the run;
 - a reply `pi` does not run (stop reason `error`, `aborted` or `length`) applies nothing.
 
 Run it: `pi -e dist/entrypoint/index.js`.
@@ -205,7 +221,7 @@ If neither source resolves, the cap is `DEFAULT_MAX_STATE_BYTES` (4096).
 
 **Installation failures.** Unreadable or invalid schema files and a missing explicit
 `schemaPath` throw. Missing default schema files use the lookup fallback. A disabled or
-invalid kill switch or a malformed cycle count logs to stderr and installs nothing.
+invalid kill switch or a cycle count outside 1–20 logs to stderr and installs nothing.
 
 ## Development
 

@@ -58,10 +58,20 @@ export async function installPiState(pi: PiExtensionAPI, opts: PiStateOptions = 
 		log(stateBoundaryNotInstalled(setting));
 		return;
 	}
+	// The version of Σ each state file's latest prompt carried. A patch commits against it, so
+	// a write made since that prompt was built refuses the patch (StaleStateVersionError).
+	const promptVersions = new Map<string, number>();
 	const store: PaperStore = {
-		read: async (ctx) => marshal((await readFileState(await locate(ctx))).doc),
+		read: async (ctx) => {
+			const path = await locate(ctx);
+			const state = await readFileState(path);
+			promptVersions.set(path, state.version);
+			return marshal(state.doc);
+		},
 		apply: async (ctx, patch) => {
-			await commitFileState(await locate(ctx), schema, parsePatch(patch));
+			const path = await locate(ctx);
+			const version = promptVersions.get(path) ?? (await readFileState(path)).version;
+			await commitFileState(path, schema, parsePatch(patch), version);
 		},
 		schema: () => patchSchemaText(schema),
 	};

@@ -1,7 +1,8 @@
 /**
  * Paper mode: the prompt is rebuilt on every model call as [Σ, newest user turn, last N
  * complete tool cycles], and each assistant message is one step: a state patch ΔΣ_t and one
- * action a_t (step.ts). ΔΣ_t is applied at `message_end`, before a_t runs.
+ * action a_t (step.ts). ΔΣ_t is applied at `message_end`, before a_t runs. A message without
+ * a tool call is the final step: its ΔΣ_t is applied and the run ends.
  * pi's transcript keeps every message; only the per-call context is projected.
  *
  * Paper terms: P is the system prompt (PAPER_CONTRACT and the patch schema appended),
@@ -22,11 +23,14 @@ export const PAPER_CONTRACT =
 	"The patch is merged into Σ before the tool call runs: an object merges into the stored object, any other value " +
 	"(lists included) replaces the stored one, and null deletes the key. Write {} to change nothing. " +
 	"Persist everything you will need later (plans, findings, progress, file paths, decisions) in Σ; nothing else survives.\n\n" +
-	"An invalid patch leaves Σ unchanged and the tool call does not run; its result is the error. " +
-	"Only the first tool call of a reply runs.";
+	"An invalid patch leaves Σ unchanged and the tool call does not run; the error is the next result, " +
+	"and you reply again. Only the first tool call of a reply runs. A reply without a tool call ends the task.";
 
-/** Prefixes the error a rejected patch returns as the action's result. */
-export const PATCH_REJECTED = "state_patch rejected; Σ is unchanged and this tool call did not run";
+/** Prefixes the error a rejected patch returns as the next observation. */
+export const PATCH_REJECTED = "state_patch rejected; Σ is unchanged";
+
+/** `customType` of the message that carries a rejection when the reply had no action. */
+const REJECTION_MESSAGE_TYPE = "pi-state-patch-rejected";
 
 /** Stop reasons of an assistant message whose tool calls pi does not run. */
 const INCOMPLETE = new Set(["error", "aborted", "length"]);
@@ -36,6 +40,8 @@ interface PiMessage {
 	role?: unknown;
 	content?: unknown;
 	stopReason?: unknown;
+	toolCallId?: unknown;
+	isError?: unknown;
 }
 
 /**
@@ -72,9 +78,16 @@ export interface PaperDeps {
 }
 
 /**
- * Registers the paper-mode handlers: the contract on `before_agent_start`, the projection on
- * `context`, the step on `message_end` (ΔΣ_t applied; the patch block and every tool call after
- * the first removed), and on `tool_call` the block of an action whose patch was rejected.
+ * Registers the paper-mode handlers:
+ * - `before_agent_start`: appends the contract and the patch schema to the system prompt;
+ * - `context`: the projection;
+ * - `message_end` of an assistant message: the step. ΔΣ_t is applied; the patch block and every
+ *   tool call after the first are removed;
+ * - after a rejected ΔΣ_t, the error is the next observation (§7): `tool_call` blocks a_t, and
+ *   `message_end` of a_t's result puts the error first even when pi answered the call before
+ *   `tool_call` (unknown tool, invalid arguments). A message without a tool call is retried:
+ *   `turn_end` appends the error as a message and continues the run;
+ * - `session_before_compact`: cancels pi's compaction (§3: no history).
  */
 export function installPaperMode(
 	pi: BoundaryAPI,
@@ -85,8 +98,8 @@ export function installPaperMode(
 	const log = deps.log ?? ((message: string) => console.error(message));
 	const now = deps.now ?? Date.now;
 
-	/** The action of the latest assistant message, when its patch was rejected. */
-	let refused: { id: string; reason: string } | undefined;
+	/** The latest assistant message's rejection, with its action's id when it had one. */
+	let rejected: { reason: string; actionId?: string } | undefined;
 
 	pi.on("before_agent_start", (event) => ({
 		systemPrompt: `${(event as { systemPrompt: string }).systemPrompt}\n\n${PAPER_CONTRACT}\n\n${store.schema()}`,
@@ -101,8 +114,9 @@ export function installPaperMode(
 
 	pi.on("message_end", async (event, ctx) => {
 		const message = (event as { message: PiMessage }).message;
+		if (message.role === "toolResult") return rejectedResult(message);
 		if (message.role !== "assistant" || !Array.isArray(message.content)) return undefined;
-		refused = undefined;
+		rejected = undefined;
 		if (INCOMPLETE.has(message.stopReason as string)) return undefined;
 		const step = readStep(message.content);
 		let error = step.error;
@@ -114,15 +128,42 @@ export function installPaperMode(
 			}
 		}
 		if (error !== undefined) {
-			const reason = `${PATCH_REJECTED}: ${error}`;
-			if (step.actionId === undefined) log(`[pi-state] ${reason}`);
-			else refused = { id: step.actionId, reason };
+			rejected =
+				step.actionId === undefined
+					? { reason: `${PATCH_REJECTED}: ${error}` }
+					: { reason: `${PATCH_REJECTED} and this tool call did not run: ${error}`, actionId: step.actionId };
 		}
 		return step.changed ? { message: { ...message, content: step.content } } : undefined;
 	});
 
+	/** a_t's result with the rejection first, when ΔΣ_t was rejected and pi's result lacks it. */
+	function rejectedResult(message: PiMessage): { message: PiMessage } | undefined {
+		if (rejected?.actionId === undefined || message.toolCallId !== rejected.actionId) return undefined;
+		const content = Array.isArray(message.content) ? message.content : [];
+		if ((content[0] as { text?: unknown } | undefined)?.text === rejected.reason) return undefined;
+		return { message: { ...message, content: [{ type: "text", text: rejected.reason }, ...content], isError: true } };
+	}
+
 	pi.on("tool_call", (event) => {
-		if (refused === undefined || (event as { toolCallId?: unknown }).toolCallId !== refused.id) return undefined;
-		return { block: true, reason: refused.reason };
+		if (rejected?.actionId === undefined || (event as { toolCallId?: unknown }).toolCallId !== rejected.actionId) {
+			return undefined;
+		}
+		return { block: true, reason: rejected.reason };
 	});
+
+	pi.on("turn_end", (event) => {
+		if (rejected === undefined || rejected.actionId !== undefined) return undefined;
+		const { reason } = rejected;
+		rejected = undefined;
+		const entries = (event as { entries?: unknown[] }).entries ?? [];
+		return {
+			entries: [
+				...entries,
+				{ type: "custom_message", customType: REJECTION_MESSAGE_TYPE, content: reason, display: true },
+			],
+			continue: true,
+		};
+	});
+
+	pi.on("session_before_compact", () => ({ cancel: true }));
 }

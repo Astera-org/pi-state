@@ -32,10 +32,11 @@ describe("configuration fails closed", () => {
 	test("a malformed cycle depth turns the mode OFF — it is never clamped or defaulted", () => {
 		expect(parseToolCycles(undefined), "unset is not configured, not malformed").toBe(DEFAULT_TOOL_CYCLES);
 		expect(parseToolCycles("")).toBe(DEFAULT_TOOL_CYCLES);
-		expect(parseToolCycles("0"), "zero is a real setting — Σ and O only").toBe(0);
+		expect(parseToolCycles("1")).toBe(1);
 		expect(parseToolCycles("2")).toBe(2);
 		expect(parseToolCycles(String(MAX_TOOL_CYCLES))).toBe(MAX_TOOL_CYCLES);
-		for (const bad of ["abc", "4oops", "-3", " 4", "4 ", "4.0", String(MAX_TOOL_CYCLES + 1), "100000", " "]) {
+		// Zero would drop the latest observation, a rejected patch's error included.
+		for (const bad of ["0", "abc", "4oops", "-3", " 4", "4 ", "4.0", String(MAX_TOOL_CYCLES + 1), "100000", " "]) {
 			expect(parseToolCycles(bad), JSON.stringify(bad)).toBeNull();
 			expect(stateWindowSetting({ cycles: bad }), JSON.stringify(bad)).toMatchObject({ condition: "cycles" });
 		}

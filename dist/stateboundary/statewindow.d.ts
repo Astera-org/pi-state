@@ -16,7 +16,7 @@ export interface StateWindowOptions {
     killSwitch?: string;
     /**
      * N, raw: unset/empty means the default depth. Otherwise it must be a plain base-10 integer
-     * within 0..MAX_TOOL_CYCLES; anything else turns the mode off. See parseToolCycles.
+     * within 1..MAX_TOOL_CYCLES; anything else turns the mode off. See parseToolCycles.
      */
     cycles?: string;
 }
@@ -31,7 +31,8 @@ export interface StateWindowConfig {
     cycles: number;
 }
 /**
- * Parses a base-10 integer in 0..MAX_TOOL_CYCLES. Unset or empty uses
+ * Parses a base-10 integer in 1..MAX_TOOL_CYCLES; at least one cycle keeps the latest
+ * observation, including a rejected patch's error, in the prompt. Unset or empty uses
  * DEFAULT_TOOL_CYCLES. Invalid values, including surrounding whitespace, return null
  * and disable the mode; values are never clamped.
  */

@@ -142,7 +142,9 @@ describe("one step: the state patch and the action in one reply", () => {
 		for (const patch of ['{"nope":1}', '{"step":"one"}', `{"objective":"${"x".repeat(64)}"}`, "{"]) {
 			const { ran, blocked } = await step(pi, reply(patch, ["b"]));
 			expect(ran, patch).toEqual([]);
-			expect(blocked, patch).toEqual([expect.stringMatching(new RegExp(`^${PATCH_REJECTED}: .`))]);
+			expect(blocked, patch).toEqual([
+				expect.stringMatching(new RegExp(`^${PATCH_REJECTED} and this tool call did not run: .`)),
+			]);
 			expect(await sigmaInContext(pi), patch).toBe('{"objective":"ship it"}');
 		}
 	});
@@ -185,6 +187,23 @@ describe("Σ persists in the file backend", () => {
 		expect(await sigmaInContext(resumed, { sessionManager: { getSessionId: () => "S2" } })).toBe("{}");
 	});
 
+	test("a patch decided against a Σ another writer has since changed is rejected, and the next prompt carries the new Σ", async () => {
+		const first = await installed();
+		const second = await installed();
+		expect(await sigmaInContext(first)).toBe("{}");
+		expect(await sigmaInContext(second)).toBe("{}");
+
+		expect((await step(first, reply('{"objective":"from first"}', ["a"]))).ran).toEqual(["a"]);
+		const stale = await step(second, reply('{"objective":"from second"}', ["b"]));
+		expect(stale.ran).toEqual([]);
+		expect(stale.blocked).toEqual([expect.stringContaining("the stored version is 1")]);
+		expect((await readFileState(statePath)).doc).toEqual({ objective: "from first" });
+
+		expect(await sigmaInContext(second)).toBe('{"objective":"from first"}');
+		expect((await step(second, reply('{"step":2}', ["c"]))).ran).toEqual(["c"]);
+		expect((await readFileState(statePath)).doc).toEqual({ objective: "from first", step: expect.anything() });
+	});
+
 	test("Σ is {} before the first step", async () => {
 		expect(await sigmaInContext(await installed())).toBe("{}");
 	});
@@ -206,13 +225,29 @@ describe("installation", () => {
 		expect(prompt).toContain("at most 64 bytes");
 	});
 
-	test("defaults to one trailing cycle and PI_STATE_WINDOW_CYCLES=0 keeps none", async () => {
+	test("defaults to one trailing cycle, and PI_STATE_WINDOW_CYCLES sets more", async () => {
 		const held = [userMsg("go"), callMsg("a"), toolResultMsg("a"), callMsg("b"), toolResultMsg("b")];
 		const projectWith = async (env: NodeJS.ProcessEnv) =>
 			((await (await installed(env)).emit("context", { messages: held })) as { messages: unknown[] }).messages;
 		expect((await projectWith({})).length).toBe(4);
-		expect((await projectWith({ PI_STATE_WINDOW_CYCLES: "0" })).length).toBe(2);
 		expect((await projectWith({ PI_STATE_WINDOW_CYCLES: "2" })).length).toBe(6);
+	});
+
+	test("PI_STATE_WINDOW_CYCLES=0 installs nothing: the window must keep the latest observation", async () => {
+		const pi = fakePi();
+		const logs: string[] = [];
+		await installPiState(pi, {
+			schemaPath,
+			statePath,
+			env: { PI_STATE_WINDOW_CYCLES: "0" },
+			log: (m) => logs.push(m),
+		});
+		expect(pi.handlers).toEqual([]);
+		expect(logs.some((l) => l.includes("[condition=cycles fault=yes]"))).toBe(true);
+	});
+
+	test("cancels pi's compaction", async () => {
+		expect(await (await installed()).emit("session_before_compact", { reason: "manual" })).toEqual({ cancel: true });
 	});
 });
 

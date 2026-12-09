@@ -36,9 +36,10 @@ The method pi-state implements.
 | Σ_t (Eq. 2) | Σ as JSON, in one user message after the newest user message; `context` returns only these two |
 | O_t (Eq. 2) | the last action's result without that action, in the same user message; absent before the first action |
 | R_t (Eq. 3) | the assistant message's text and thinking; never in a later prompt |
-| ΔΣ_t, a_t (Eq. 3) | ΔΣ_t: the one fenced `state_patch` block in the assistant message's text, read and removed at `message_end`; a message without one carries `{}`. a_t: the message's first native tool call; later tool calls are removed at `message_end`, before `pi` runs tools (`src/stateboundary/step.ts`) |
-| ⊕, validation (Eq. 4, §7) | before a_t runs, `src/agentstate` checks ΔΣ_t against the schema, merges it, and checks the merged Σ against the byte cap; `src/backend` stores Σ |
-| rollback, retry (§7) | a malformed ΔΣ_t or an over-cap merged Σ leaves Σ unchanged; `tool_call` blocks a_t, and the error is its result, O_{t+1} |
+| ΔΣ_t, a_t (Eq. 3) | ΔΣ_t: the one fenced `state_patch` block in the assistant message's text, its fences on lines of their own, read and removed at `message_end`; a message without one carries `{}`. a_t: the message's first native tool call; later tool calls are removed at `message_end`, before `pi` runs tools (`src/stateboundary/step.ts`) |
+| final step | a message without a tool call: its ΔΣ_t is applied and the run ends, as the reference applies the patch of its `finish` step (core:215, 234) |
+| ⊕, validation (Eq. 4, §7) | before a_t runs, `src/agentstate` checks ΔΣ_t against the schema, merges it, and checks the merged Σ against the byte cap; `src/backend` stores Σ, and refuses ΔΣ_t when Σ has changed since the prompt that produced it was built (compare-and-set on the version that prompt read) |
+| rollback, retry (§7) | a malformed or empty ΔΣ_t, an over-cap merged Σ, or a stale Σ leaves Σ unchanged, and the error is O_{t+1}: `tool_call` blocks a_t, and a_t's result starts with the error also when `pi` answers the call itself (unknown tool, invalid arguments); for a message without a tool call, `turn_end` appends the error as a message and continues the run |
 | no history (§3) | `session_before_compact` cancels `pi`'s compaction |
 
 ## Deviations
@@ -47,7 +48,8 @@ The method pi-state implements.
 | --- | --- |
 | ΔΣ_t is a fenced `state_patch` block in the message text and a_t a native tool call, not one JSON object with `state_patch` and `action` (App. A.4) | Default without measurement. The alternative is a single `step` tool with required `state_patch` and `action` (`{tool, args}`) arguments, the App. A.4 format. The share of outputs with a valid patch and exactly one action was not measured for either form: Qwen 4 35B-A3B (`astera/qwen4-35b-a3b`) was unreachable from the build environment |
 | a message without a `state_patch` block applies `{}`; App. A.4 requires one in every reply | the reference does the same (core:86-88) |
-| a malformed ΔΣ_t in a message without a tool call is logged and not retried (§7) | `pi` ends the run after a message without a tool call |
+| the prompt carries the newest user message and the last N ≥ 1 complete tool cycles after it (`PI_STATE_WINDOW_CYCLES`, default 1), which resend earlier actions and the text beside them (§3, Eq. 2) | the Σ_t and O_t rows above are the target projection; N ≥ 1 keeps O_t, including a rejected ΔΣ_t's error, in the prompt |
+| a nested `null` deletes and is never stored: `{"x":{"y":null}}` onto `{}` gives `{"x":{}}`, where the reference gives `{"x":{"y":null}}` (core:44-52) | Eq. 4 leaves it open; `null` means deletion at every depth (JSON Merge Patch, RFC 7396), so Σ holds no `null` |
 
 ## Claims
 

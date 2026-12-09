@@ -10,7 +10,8 @@ export const MAX_TOOL_CYCLES = 20;
 export const STATE_WINDOW_PREAMBLE = "Your durable working state Σ. Earlier turns of this run are not in this prompt; what follows is what survives of them.\n\n";
 const CYCLES_PATTERN = /^[0-9]+$/;
 /**
- * Parses a base-10 integer in 0..MAX_TOOL_CYCLES. Unset or empty uses
+ * Parses a base-10 integer in 1..MAX_TOOL_CYCLES; at least one cycle keeps the latest
+ * observation, including a rejected patch's error, in the prompt. Unset or empty uses
  * DEFAULT_TOOL_CYCLES. Invalid values, including surrounding whitespace, return null
  * and disable the mode; values are never clamped.
  */
@@ -20,7 +21,7 @@ export function parseToolCycles(raw) {
     if (!CYCLES_PATTERN.test(raw))
         return null;
     const n = Number.parseInt(raw, 10);
-    if (!Number.isInteger(n) || n > MAX_TOOL_CYCLES)
+    if (!Number.isInteger(n) || n < 1 || n > MAX_TOOL_CYCLES)
         return null;
     return n;
 }
@@ -63,7 +64,7 @@ export function stateWindowSetting(options) {
         return {
             condition: "cycles",
             fault: true,
-            reason: `cycles=${quoted(options.cycles)} is not a plain base-10 integer in 0..${MAX_TOOL_CYCLES}`,
+            reason: `cycles=${quoted(options.cycles)} is not a plain base-10 integer in 1..${MAX_TOOL_CYCLES}`,
         };
     }
     return { cycles };

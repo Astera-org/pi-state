@@ -36,7 +36,7 @@ export function readCarriage(raw, schema) {
             empty.push(key);
     }
     const undeclared = Object.keys(doc)
-        .filter((key) => !(key in schema.keys))
+        .filter((key) => !Object.hasOwn(schema.keys, key))
         .sort();
     return { declared, carried, notCarried, empty, undeclared };
 }

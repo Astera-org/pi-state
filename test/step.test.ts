@@ -24,8 +24,20 @@ describe("readStep", () => {
 		expect(step.patch).toBe("{}");
 	});
 
-	test("reads a block written on one line", () => {
-		expect(readStep([text('```state_patch {"objective":"a"}```')]).patch).toBe('{"objective":"a"}');
+	test("a ``` inside a JSON string does not close the block", () => {
+		const patch = '{"objective":"fence ``` inside",\n "step": 1}';
+		const step = readStep([text(`${block(patch)}\nThen run it.`), call("c1")]);
+		expect(step.patch).toBe(patch);
+		expect(step.error).toBeUndefined();
+		expect(step.content).toEqual([text("Then run it."), call("c1")]);
+	});
+
+	test("a blank block is an error, not the empty patch", () => {
+		for (const blank of ["```state_patch\n```", "```state_patch\n  \n```"]) {
+			expect(readStep([text(blank), call("c1")]).error, blank).toBe(
+				"the state_patch block is empty; write {} to change nothing",
+			);
+		}
 	});
 
 	test("a message without a block is the empty patch and is unchanged", () => {
@@ -53,9 +65,12 @@ describe("readStep", () => {
 		expect(step.content).toEqual([call("c1")]);
 	});
 
-	test("an unclosed block is an error", () => {
-		const step = readStep([text('```state_patch\n{"objective":"a"}'), call("c1")]);
-		expect(step.error).toBe("a state_patch block has no closing ```");
+	test("an unclosed block, or fences not on their own lines, is an error", () => {
+		for (const bad of ['```state_patch\n{"objective":"a"}', '```state_patch {"objective":"a"}```']) {
+			expect(readStep([text(bad), call("c1")]).error, bad).toBe(
+				"a state_patch block must open with ```state_patch and close with ```, each on its own line",
+			);
+		}
 	});
 
 	test("a message without a tool call has no action", () => {
