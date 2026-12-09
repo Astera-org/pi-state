@@ -35,7 +35,7 @@ export async function resolveSchema(opts) {
     if (opts.schemaPath !== undefined) {
         const schema = await readSchemaFile(opts.schemaPath);
         if (schema === undefined) {
-            throw new Error(`[pi-state] no schema file at ${opts.schemaPath} — declare your agent's Σ shape there (the JSON grammar agentstate.parseSchema accepts: {"keys":{...},"maxStateBytes":N}) before pi-state can register state_commit`);
+            throw new Error(`[pi-state] no schema file at ${opts.schemaPath} — declare your agent's Σ shape there (the JSON grammar agentstate.parseSchema accepts: {"keys":{...},"maxStateBytes":N}) before pi-state can install`);
         }
         opts.log(`[pi-state] schema: ${opts.schemaPath}`);
         return schema;

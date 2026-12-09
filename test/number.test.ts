@@ -2,7 +2,6 @@
 
 import { describe, expect, test } from "vitest";
 import {
-	canonicalize,
 	MAX_NUMBER_BYTES,
 	merge,
 	NumberRangeError,
@@ -121,15 +120,4 @@ describe("trailing content is refused", () => {
 	test("unmarshal", () => {
 		expect(() => unmarshal(`{"a":1}{"b":2}`)).toThrow(TrailingContentError);
 	});
-});
-
-// canonicalize normalizes a stored document to the storage rendering.
-test("canonicalize absorbs the storage rendering", () => {
-	const jsonbish = `{"step": 2, "objective": "x", "findings": {"b": 1, "a": 2}}`;
-	const got = canonicalize(jsonbish);
-	expect(got).toBe(`{"findings":{"a":2,"b":1},"objective":"x","step":2}`);
-
-	// Number size is unchanged: an expanded number stays expanded.
-	const expanded = canonicalize(`{"step": 1000000000000000000000}`);
-	expect(expanded).toBe(`{"step":1000000000000000000000}`);
 });

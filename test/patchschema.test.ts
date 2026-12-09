@@ -1,13 +1,12 @@
-// `desc` reaches the model as each `patch` property's `description`.
+// `desc` reaches the model as each patch property's `description`.
 
 import { expect, test } from "vitest";
 import { declaredKeys, parseSchema } from "../src/agentstate/index.js";
 import { defaultSchema } from "../src/entrypoint/defaultschema.js";
-import { stateCommitInputSchema } from "../src/entrypoint/patchschema.js";
+import { patchSchema } from "../src/entrypoint/patchschema.js";
 
 function patchProperties(schema: ReturnType<typeof parseSchema>): Record<string, Record<string, unknown>> {
-	const input = stateCommitInputSchema(schema) as { properties: { patch: { properties: never } } };
-	return input.properties.patch.properties;
+	return (patchSchema(schema) as { properties: never }).properties;
 }
 
 test("each described key's patch property carries its desc as description", () => {

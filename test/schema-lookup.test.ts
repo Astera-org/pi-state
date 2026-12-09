@@ -5,9 +5,9 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { declaredKeys, declaredTypes, MAX_DESC_BYTES } from "../src/agentstate/index.js";
+import { declaredKeys, fieldSpec, MAX_DESC_BYTES } from "../src/agentstate/index.js";
 import { defaultSchema } from "../src/entrypoint/defaultschema.js";
-import { installPiState, type PiExtensionAPI, type PiToolDefinition } from "../src/entrypoint/index.js";
+import { installPiState } from "../src/entrypoint/index.js";
 import { resolveSchema } from "../src/entrypoint/loadschema.js";
 import { projectPath } from "../src/entrypoint/projectpaths.js";
 
@@ -22,13 +22,16 @@ const DEFAULT_KEYS = [
 	"working_dir",
 ];
 
-function fakePi(): PiExtensionAPI & { tools: Map<string, PiToolDefinition> } {
-	const tools = new Map<string, PiToolDefinition>();
-	return {
-		tools,
-		on: () => {},
-		registerTool: (tool) => tools.set(tool.name, tool),
+/** Installs against a fake `pi` and returns the system prompt `before_agent_start` makes of "". */
+async function installedPrompt(env: NodeJS.ProcessEnv): Promise<string> {
+	let beforeAgentStart: ((event: unknown, ctx: unknown) => unknown) | undefined;
+	const pi = {
+		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+			if (event === "before_agent_start") beforeAgentStart = handler;
+		},
 	};
+	await installPiState(pi, { homeDir, statePath: join(projectDir, "state.json"), env, log: (m) => logs.push(m) });
+	return (beforeAgentStart!({ systemPrompt: "" }, {}) as { systemPrompt: string }).systemPrompt;
 }
 
 const schemaJson = (key: string) => JSON.stringify({ keys: { [key]: { type: "string" } } });
@@ -64,17 +67,10 @@ const resolve = (extra: { schemaPath?: string } = {}) => resolveSchema({ homeDir
 
 describe("schema lookup chain", () => {
 	test("no schema files anywhere: the built-in default installs", async () => {
-		const pi = fakePi();
-		await installPiState(pi, {
-			homeDir,
-			statePath: join(projectDir, "state.json"),
-			env: {},
-			log: (m) => logs.push(m),
-		});
-		const got = await pi.tools.get("state_get")!.execute("g", {});
-		const payload = JSON.parse(got.content[0]!.text);
-		expect(payload.declaredKeys).toEqual(DEFAULT_KEYS);
-		expect(payload.declaredTypes).toMatchObject({ objective: "string", plan: "list[8]", findings: "list[16]" });
+		const prompt = await installedPrompt({});
+		const patchSchema = JSON.parse(/JSON Schema: (.*)\n/.exec(prompt)![1]!);
+		expect(Object.keys(patchSchema.properties)).toEqual(DEFAULT_KEYS);
+		expect(patchSchema.properties.plan).toMatchObject({ type: ["array", "null"], maxItems: 8 });
 		expect(logs.some((m) => /built-in default/.test(m))).toBe(true);
 	});
 
@@ -124,7 +120,7 @@ describe("the built-in default schema", () => {
 		const schema = defaultSchema();
 		expect(schema.maxStateBytes).toBeUndefined();
 		expect(declaredKeys(schema)).toEqual(DEFAULT_KEYS);
-		expect(declaredTypes(schema)).toEqual({
+		expect(Object.fromEntries(declaredKeys(schema).map((k) => [k, fieldSpec(schema.keys[k]!)]))).toEqual({
 			objective: "string",
 			plan: "list[8]",
 			findings: "list[16]",
@@ -153,14 +149,6 @@ describe("the built-in default schema", () => {
 	});
 
 	test("auto sizing applies to it", async () => {
-		const pi = fakePi();
-		await installPiState(pi, {
-			homeDir,
-			statePath: join(projectDir, "state.json"),
-			env: { PI_STATE_CONTEXT_WINDOW_TOKENS: "100000" },
-			log: () => {},
-		});
-		const payload = JSON.parse((await pi.tools.get("state_get")!.execute("g", {})).content[0]!.text);
-		expect(payload.maxStateBytes).toBe(200000);
+		expect(await installedPrompt({ PI_STATE_CONTEXT_WINDOW_TOKENS: "100000" })).toContain("at most 200000 bytes");
 	});
 });

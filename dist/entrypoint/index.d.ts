@@ -1,22 +1,7 @@
 import { type BoundaryAPI } from "../stateboundary/index.js";
-export interface PiTextContent {
-    type: "text";
-    text: string;
-}
-export interface PiToolResult {
-    content: PiTextContent[];
-    details?: unknown;
-}
-export interface PiToolDefinition {
-    name: string;
-    label: string;
-    description: string;
-    parameters: unknown;
-    execute(toolCallId: string, params: unknown, signal?: AbortSignal, onUpdate?: unknown, ctx?: unknown): Promise<PiToolResult>;
-}
-export interface PiExtensionAPI extends BoundaryAPI {
-    registerTool(tool: PiToolDefinition): void;
-}
+/** The slice of pi's extension API this entrypoint depends on. Declared structurally; this
+ * package has no `pi` dependency. */
+export type PiExtensionAPI = BoundaryAPI;
 export interface PiStateOptions {
     /** An explicit schema file; a missing one is an error. When unset, the schema is looked
      * up as described at `loadschema.ts`'s `resolveSchema`. */
@@ -33,9 +18,8 @@ export interface PiStateOptions {
     log?: (message: string) => void;
 }
 /**
- * Installs the state loop: registers the two tools backed by the file backend and
- * installs paper mode. Paper mode logs and skips its handlers when the kill switch, the
- * cycle count, or `PI_STATE_REQUIRE_COMMIT` refuses.
+ * Installs the state loop: paper mode over the file backend. Logs and installs nothing when
+ * the kill switch or the cycle count refuses.
  */
 export declare function installPiState(pi: PiExtensionAPI, opts?: PiStateOptions): Promise<void>;
 export default installPiState;

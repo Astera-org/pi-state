@@ -1,13 +1,13 @@
 /**
- * The message list paper mode (paper.ts) projects on every model call: newest Σ, newest
- * user turn, and trailing tool cycles. statewindow.ts supplies the cache, extraction, and config.
+ * The message list paper mode (paper.ts) projects on every model call: Σ, newest user turn,
+ * and trailing tool cycles.
  *
  * Retained messages preserve object identity and tool pairing. An invalid trailing window
  * falls back to Σ alone and reports the reason.
  */
 
 import { type PairingRefusal, type PairingShape, pairCycles } from "./pairing.js";
-import { type Sigma, type StateWindowOff, stateWindowPreamble } from "./statewindow.js";
+import { STATE_WINDOW_PREAMBLE, type StateWindowOff } from "./statewindow.js";
 
 /**
  * pi's message shape, structurally. Only the fields this module reads are named; messages are
@@ -93,16 +93,11 @@ export function segmentCycles(messages: readonly PiMessage[]): { cycles: Cycle[]
 }
 
 /**
- * Σ as a user message containing the preamble and exact committed bytes.
- * String content reaches the provider without parsing, preserving number precision
- * and canonical byte size. The caller supplies the timestamp.
+ * Σ as a user message: the preamble, then `sigma`, Σ's JSON text. String content reaches
+ * the provider without parsing, preserving number precision and byte size.
  */
-export function sigmaMessage(sigma: Sigma, timestamp: number): PiMessage {
-	return {
-		role: "user",
-		content: stateWindowPreamble(sigma.versionText) + sigma.doc,
-		timestamp,
-	} as PiMessage;
+export function sigmaMessage(sigma: string, timestamp: number): PiMessage {
+	return { role: "user", content: STATE_WINDOW_PREAMBLE + sigma, timestamp } as PiMessage;
 }
 
 export interface BoundaryPlan {
@@ -117,7 +112,7 @@ export interface BoundaryPlan {
  * Retained pi message objects preserve every field and tool pairing.
  */
 export function boundaryMessages(
-	sigma: Sigma,
+	sigma: string,
 	cycles: number,
 	held: readonly PiMessage[],
 	timestamp: number,

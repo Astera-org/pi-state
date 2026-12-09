@@ -2,7 +2,8 @@
 
 State compression for [`pi`](https://github.com/earendil-works/pi). On every model call,
 this extension replaces the context with durable JSON state (Sigma, `Σ`), the newest user
-turn, and trailing tool cycles.
+turn, and trailing tool cycles. Each assistant reply is one step: a state patch, merged into
+Σ before the reply's one tool call runs.
 
 ## Background
 
@@ -21,8 +22,7 @@ project-local installation, or `pi -e git:github.com/Astera-org/pi-state` for on
 
 ## Run it standalone
 
-The extension uses a schema, a state file under pi's agent directory, and two local tools:
-`state_get` and `state_commit`.
+The extension uses a schema and a state file under pi's agent directory.
 
 Install `pi`:
 
@@ -33,16 +33,16 @@ npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 ```
 
 Run `pi` in a project. The extension uses the built-in schema unless a schema file
-is found (see "Configure"). Call `state_get` to check registration: its result includes
-declared keys, types, and the byte cap before the first commit:
+is found (see "Configure"). Each reply carries its state patch as a fenced block before its
+tool call:
 
-```json
-{"ok":true,"version":0,"doc":{},"exists":false,"note":"no state yet — commit with version 0 to create it","declaredKeys":["objective","step"],"declaredTypes":{"objective":"string","step":"number"},"maxStateBytes":4096}
+````
+```state_patch
+{"objective": "set up pi-state", "plan": ["read the README", "run the tests"]}
 ```
+````
 
-Then have it call `state_commit` with `version: 0` and a patch, e.g.
-`{"objective": "set up pi-state", "step": 1}` — a successful result returns the merged
-document at `version: 1`.
+The next model call's context starts with the merged Σ, and the state file holds it.
 
 To confirm the prompt is bounded, watch per-request token usage in `--mode json` (the
 `usage` field on `message_update`/`message_end`): input tokens do not grow with
@@ -53,8 +53,7 @@ straight at the built entrypoint: `pi -e /path/to/pi-state/dist/entrypoint/index
 
 ## Configure
 
-`pi-state` registers two tools, `state_get` and `state_commit`, over a schema declaring
-the shape of Σ.
+`pi-state` validates every state patch against a schema declaring the shape of Σ.
 
 With no schema file, the built-in default declares `objective` (string), `plan` (list,
 max 8), `findings` (list, max 16), `tested_hypotheses` (list, max 12), `active_files` (list, max 12), `working_dir` (string), `cmd_summary` (string)
@@ -79,7 +78,7 @@ may hold:
 
 The grammar is the one `agentstate.parseSchema` accepts (see `src/agentstate` below): a
 closed key set, each key exactly one of five kinds, an optional per-key `desc` (at most
-160 bytes; it is sent as the key's `description` in `state_commit`'s parameter schema on every request), and a byte cap on the
+160 bytes; it is sent as the key's `description` in the patch schema in the system prompt), and a byte cap on the
 merged document. `maxStateBytes` is optional; when omitted the cap is sized automatically
 (see "Auto sizing" under `src/entrypoint` below).
 
@@ -95,12 +94,12 @@ installation with the parse error. An explicit `schemaPath` that does not exist 
 fails installation:
 
 ```
-[pi-state] no schema file at custom/schema.json — declare your agent's Σ shape there (the JSON grammar agentstate.parseSchema accepts: {"keys":{...},"maxStateBytes":N}) before pi-state can register state_commit
+[pi-state] no schema file at custom/schema.json — declare your agent's Σ shape there (the JSON grammar agentstate.parseSchema accepts: {"keys":{...},"maxStateBytes":N}) before pi-state can install
 ```
 
-The agent calls `state_get`/`state_commit` to read and update Σ, and on every model
-call `pi-state` builds the prompt as `[Σ, the newest user turn, the last few trailing
-tool cycles]` (see `src/entrypoint` and `src/stateboundary` below). No environment
+The agent updates Σ with the state patch in each reply, and on every model call
+`pi-state` builds the prompt as `[Σ, the newest user turn, the last few trailing tool
+cycles]` (see `src/entrypoint` and `src/stateboundary` below). No environment
 variables are required; see **Environment variables** under `src/entrypoint` to tune or
 disable it.
 
@@ -145,28 +144,27 @@ commit named version 3 and the stored version is 4: this agent state commit was 
 against a version that has since changed — read the current state and retry
 ```
 
-The first commit against a missing file must name version 0.
+`src/entrypoint` commits each patch against the version of Σ its prompt carried, so a
+patch decided against a Σ that another writer has since changed is refused.
 
 ## `src/entrypoint`
 
 The pi extension. `installPiState` (the module's default export, loaded via
 `package.json`'s `"pi": {"extensions": [...]}` field):
 
-- registers `state_get` and `state_commit` as **local** pi tools (`pi.registerTool`,
-  under their bare names) backed by `src/backend`'s file backend;
-- generates `state_commit`'s input JSON Schema from the loaded schema file
+- generates the state patch's JSON Schema from the loaded schema file
   (`src/entrypoint/patchschema.ts`): one property per declared key, each unioned with
   `null` (a null value is how a patch deletes a key), and `additionalProperties: false`
-  for the closed key set;
-- installs paper mode (`src/stateboundary`'s `installPaperMode`), configured from the
-  environment variables below.
+  for the closed key set; the system prompt carries it with the byte cap;
+- installs paper mode (`src/stateboundary`'s `installPaperMode`) over `src/backend`'s file
+  backend, configured from the environment variables below.
 
 **File layout.** Files under `<agent dir>/pi-state/`:
 
 | File | Purpose | Override |
 | --- | --- | --- |
 | `<agent dir>/pi-state/<key>/schema.json` | the operator-authored state schema, in the exact JSON grammar `agentstate.parseSchema` accepts (`{"keys":{...},"maxStateBytes":N}`, `maxStateBytes` optional — see "Auto sizing" below). `<key>` is the first 24 hex digits of the SHA-256 of the symlink-resolved working directory, so each directory has its own file. Optional | `PiStateOptions.schemaPath` |
-| `<agent dir>/pi-state/<key>/<session id>/state.json` | Σ itself, as `src/backend` reads and writes it, with the same `<key>` and the id of the current pi session, so concurrent or successive sessions never share Σ. A new state file is created here. Resolved at the first `state_get` / `state_commit` of each session | `PiStateOptions.statePath` |
+| `<agent dir>/pi-state/<key>/<session id>/state.json` | Σ itself, as `src/backend` reads and writes it, with the same `<key>` and the id of the current pi session, so concurrent or successive sessions never share Σ. A new state file is created here. Resolved at the first model call of each session | `PiStateOptions.statePath` |
 
 Without a schema file, the built-in default applies (see "Configure"). Nothing is read or
 written relative to the working directory.
@@ -176,31 +174,35 @@ written relative to the working directory.
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `PI_STATE_LOOP` | the state loop's on/off switch. Kill-switch semantics: unset or a recognized affirmative (`1`/`true`/`yes`/`on`) leaves it **on**; a recognized negative (`0`/`false`/`no`/`off`) turns it off; anything else is unrecognized and also refuses (fail closed) | **on** |
-| `PI_STATE_WINDOW_CYCLES` | N, the number of trailing tool cycles kept alongside Σ (0–20) | `1` |
+| `PI_STATE_WINDOW_CYCLES` | N, the number of trailing tool cycles kept alongside Σ (1–20); the last cycle carries the latest tool result. Any other value refuses installation | `1` |
 | `PI_CODING_AGENT_DIR` | pi's agent directory; the per-project schema and per-session state files above live in its `pi-state/` subdirectory | `~/.pi/agent` |
-| `PI_STATE_REQUIRE_COMMIT` | `every`, `off`, or a positive integer K (see "Paper mode" below). Any other value refuses installation (logged; tools stay registered) | `every` |
 | `PI_STATE_CONTEXT_WINDOW_TOKENS` | a manual stopgap for auto sizing (below): the active model's context window, in tokens, on a `pi` this entrypoint cannot otherwise learn it from | unset |
 
 **Paper mode.** On every model call, the `context` event returns `[Σ message, newest user
-message, last N complete tool cycles]`, whether or not a commit happened this turn. No Σ
-yet shows `{}` at version 0. `N=0` keeps Σ and the user message only. A trailing window
-that cannot be paired falls back to Σ and the user message. The system prompt gets a
-contract appended (`before_agent_start`): earlier turns are not shown, persist everything
-needed with `state_commit`, and call `state_commit` in the same message as each action.
-`pi`'s transcript is not modified.
+message, last N complete tool cycles]`, with Σ read from the state file; no Σ yet shows
+`{}`. A trailing window that cannot be paired is dropped; the prompt is then Σ, the user
+message, and one user message carrying the text and images of the latest observation (the
+tool results or rejection after the last assistant message). The system prompt gets a
+contract and the patch schema appended (`before_agent_start`): earlier turns are not shown,
+and each reply is one step, a `state_patch` block and exactly one tool call.
+`session_before_compact` cancels `pi`'s compaction.
 
-`PI_STATE_REQUIRE_COMMIT` sets how the contract is enforced. A non-`state_commit` tool
-call from an assistant message with no `state_commit` call is blocked with the reason
-`include a state_commit call in the same message as this action`:
+At `message_end`, each assistant reply is read as one step:
 
-- `every`: every such message is blocked;
-- `off`: never blocked;
-- K: blocked once K consecutive tool-call messages have had no `state_commit` (the
-  count includes the current message and resets on a message with a commit or a new
-  prompt; `1` is equivalent to `every`).
-
-`state_get` calls are never blocked, and a message containing only `state_get` calls
-does not count toward K.
+- the `state_patch` block, its opening and closing fences on lines of their own, is
+  removed from the reply text, validated against the schema, merged into Σ, checked
+  against the byte cap, and stored; a reply without one is `{}`;
+- every tool call after the first is removed, so `pi` runs only the first;
+- a rejected patch (bad JSON, an empty block, a schema or cap violation, two blocks, an
+  unclosed block, or a Σ changed since the prompt) leaves Σ unchanged, and its error is the
+  next observation: `tool_call` blocks the action with the reason
+  `state_patch rejected; Σ is unchanged and this tool call did not run: <error>`, and the
+  action's result starts with that reason also when `pi` answers the call itself (unknown
+  tool, invalid arguments);
+- a reply without a tool call is the final step: a valid patch is applied and the run
+  ends; a rejected one is retried, `turn_end` appending `state_patch rejected; Σ is
+  unchanged: <error>` as a message and continuing the run;
+- a reply `pi` does not run (stop reason `error`, `aborted` or `length`) applies nothing.
 
 Run it: `pi -e dist/entrypoint/index.js`.
 
@@ -221,12 +223,7 @@ If neither source resolves, the cap is `DEFAULT_MAX_STATE_BYTES` (4096).
 
 **Installation failures.** Unreadable or invalid schema files and a missing explicit
 `schemaPath` throw. Missing default schema files use the lookup fallback. A disabled or
-invalid kill switch, malformed cycle count, or invalid `PI_STATE_REQUIRE_COMMIT` logs to
-stderr and skips paper mode's handlers.
-
-**Known limitation: number precision.** `pi` coerces tool arguments before `execute`.
-The patch arrives as parsed JS values; numbers are stored as `String(n)` and may have
-already lost precision. Local tools have no hook for raw argument text.
+invalid kill switch or a cycle count outside 1–20 logs to stderr and installs nothing.
 
 ## Development
 

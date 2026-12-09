@@ -130,7 +130,7 @@ export function merge(doc, patch, schema) {
     validateSchema(schema);
     const out = copyObject(doc);
     for (const key of sortedKeys(patch)) {
-        const field = schema.keys[key];
+        const field = Object.hasOwn(schema.keys, key) ? schema.keys[key] : undefined;
         if (!field) {
             // The message names the offending key and the declared keys with their types.
             throw new UnknownKeyError(`key ${quote(key)} (the schema declares ${declaredSummary(schema)}): this key is not declared by the role's state schema`);

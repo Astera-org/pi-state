@@ -104,6 +104,8 @@ function parseObject(state: ParseState): DocObject {
 			throw new Error(`expected a string key at position ${state.pos}`);
 		}
 		const key = parseString(state);
+		// Assigning `__proto__` would set the object's prototype instead of a member.
+		if (key === "__proto__") throw new Error(`the key "__proto__" at position ${state.pos} is not supported`);
 		skipWhitespace(state);
 		if (state.text[state.pos] !== ":") {
 			throw new Error(`expected ':' at position ${state.pos}`);

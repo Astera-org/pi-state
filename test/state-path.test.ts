@@ -6,17 +6,21 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { installPiState, type PiExtensionAPI, type PiToolDefinition } from "../src/entrypoint/index.js";
+import { installPiState } from "../src/entrypoint/index.js";
 import { projectPath } from "../src/entrypoint/projectpaths.js";
 import { resolveStatePath } from "../src/entrypoint/statepath.js";
+import { STATE_WINDOW_PREAMBLE } from "../src/stateboundary/index.js";
 
-function fakePi(): PiExtensionAPI & { tools: Map<string, PiToolDefinition> } {
-	const tools = new Map<string, PiToolDefinition>();
-	return {
-		tools,
-		on: () => {},
-		registerTool: (tool) => tools.set(tool.name, tool),
-	};
+type Handler = (event: unknown, ctx: unknown) => unknown;
+
+/** A fake `pi` whose `emit` runs the one handler installed for an event. */
+async function installedPi(opts: { statePath?: string } = {}) {
+	const handlers = new Map<string, Handler>();
+	await installPiState(
+		{ on: (event, handler) => handlers.set(event, handler) },
+		{ homeDir, env: {}, log: () => {}, ...opts },
+	);
+	return (event: string, payload: unknown, ctx: unknown) => handlers.get(event)!(payload, ctx);
 }
 
 const SESSION = "session-a";
@@ -24,10 +28,10 @@ const ctxFor = (sessionId: string) => ({ sessionManager: { getSessionId: () => s
 
 const scopedHomeState = async (sessionId = SESSION) => projectPath("state.json", homeDir, sessionId);
 
-async function writeHomeState(version: number): Promise<void> {
+async function writeHomeState(objective: string): Promise<void> {
 	const path = await scopedHomeState();
 	await mkdir(dirname(path), { recursive: true });
-	await writeFile(path, `{"version":${version},"doc":{}}`, "utf8");
+	await writeFile(path, `{"version":7,"doc":{"objective":"${objective}"}}`, "utf8");
 }
 
 let projectDir: string;
@@ -54,16 +58,27 @@ afterEach(async () => {
 const resolve = (extra: { statePath?: string; sessionId?: string } = {}) =>
 	resolveStatePath({ homeDir, sessionId: SESSION, log: (m) => logs.push(m), ...extra });
 
-async function installedTools(extra: { statePath?: string; sessionId?: string } = {}) {
+/** Σ as the context projection carries it, read under `ctx`. */
+async function sigmaUnder(emit: Awaited<ReturnType<typeof installedPi>>, ctx: unknown) {
+	const { messages } = (await emit("context", { messages: [] }, ctx)) as { messages: Array<{ content: string }> };
+	return JSON.parse(messages[0]!.content.slice(STATE_WINDOW_PREAMBLE.length));
+}
+
+/** Applies a patch setting `objective`, as one assistant reply's `message_end`. */
+async function patchUnder(emit: Awaited<ReturnType<typeof installedPi>>, ctx: unknown, objective: string) {
+	const text = `\`\`\`state_patch\n{"objective":"${objective}"}\n\`\`\``;
+	await emit(
+		"message_end",
+		{ message: { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" } },
+		ctx,
+	);
+}
+
+async function installedState(extra: { statePath?: string; sessionId?: string } = {}) {
 	const { sessionId = SESSION, ...opts } = extra;
-	const pi = fakePi();
-	await installPiState(pi, { homeDir, env: {}, log: (m) => logs.push(m), ...opts });
+	const emit = await installedPi(opts);
 	const ctx = ctxFor(sessionId);
-	const get = async () =>
-		JSON.parse((await pi.tools.get("state_get")!.execute("g", {}, undefined, undefined, ctx)).content[0]!.text);
-	const commit = (version: number, objective = "x") =>
-		pi.tools.get("state_commit")!.execute("c", { patch: { objective }, version }, undefined, undefined, ctx);
-	return { get, commit };
+	return { get: () => sigmaUnder(emit, ctx), commit: (objective = "x") => patchUnder(emit, ctx, objective) };
 }
 
 describe("state path lookup chain", () => {
@@ -72,29 +87,29 @@ describe("state path lookup chain", () => {
 		expect(logs).toEqual([expect.stringContaining(homeDir)]);
 	});
 
-	test("no state files anywhere: the first commit creates the file under the home directory only", async () => {
-		const { get, commit } = await installedTools();
-		expect((await get()).exists).toBe(false);
-		await commit(0);
+	test("no state files anywhere: the first patch creates the file under the home directory only", async () => {
+		const { get, commit } = await installedState();
+		expect(await get()).toEqual({});
+		await commit("x");
 		expect(existsSync(await scopedHomeState())).toBe(true);
 		expect(existsSync(join(projectDir, ".pi-state"))).toBe(false);
-		expect((await get()).version).toBe(1);
+		expect(await get()).toEqual({ objective: "x" });
 	});
 
 	test("the home file is used when only it exists", async () => {
-		await writeHomeState(7);
+		await writeHomeState("from home");
 		expect(await resolve()).toBe(await scopedHomeState());
-		expect((await (await installedTools()).get()).version).toBe(7);
+		expect(await (await installedState()).get()).toEqual({ objective: "from home" });
 	});
 
 	test("an explicit statePath is used unconditionally", async () => {
-		await writeHomeState(7);
+		await writeHomeState("from home");
 		const statePath = join(projectDir, "explicit.json");
 		expect(await resolve({ statePath })).toBe(statePath);
 		expect(logs).toEqual([]);
-		const { get, commit } = await installedTools({ statePath });
-		expect((await get()).exists).toBe(false);
-		await commit(0);
+		const { get, commit } = await installedState({ statePath });
+		expect(await get()).toEqual({});
+		await commit("x");
 		expect(existsSync(statePath)).toBe(true);
 	});
 
@@ -123,30 +138,26 @@ describe("state path lookup chain", () => {
 		expect(await resolve({ sessionId: "session-a" })).toBe(a);
 	});
 
-	test("state committed in one session is not visible to another session in the same directory", async () => {
-		const a = await installedTools({ sessionId: "session-a" });
-		const b = await installedTools({ sessionId: "session-b" });
-		await a.commit(0, "from a");
-		expect((await b.get()).exists).toBe(false);
-		await b.commit(0, "from b");
-		expect((await a.get()).doc.objective).toBe("from a");
-		expect((await b.get()).doc.objective).toBe("from b");
+	test("state written in one session is not visible to another session in the same directory", async () => {
+		const a = await installedState({ sessionId: "session-a" });
+		const b = await installedState({ sessionId: "session-b" });
+		await a.commit("from a");
+		expect(await b.get()).toEqual({});
+		await b.commit("from b");
+		expect(await a.get()).toEqual({ objective: "from a" });
+		expect(await b.get()).toEqual({ objective: "from b" });
 	});
 
 	test("one installation follows the session id across calls", async () => {
-		const pi = fakePi();
-		await installPiState(pi, { homeDir, env: {}, log: () => {} });
-		const call = (id: string, name: string, params: object) =>
-			pi.tools.get(name)!.execute("c", params, undefined, undefined, ctxFor(id));
-		await call("session-a", "state_commit", { patch: { objective: "a" }, version: 0 });
-		expect(JSON.parse((await call("session-b", "state_get", {})).content[0]!.text).exists).toBe(false);
-		expect(JSON.parse((await call("session-a", "state_get", {})).content[0]!.text).doc.objective).toBe("a");
+		const emit = await installedPi();
+		await patchUnder(emit, ctxFor("session-a"), "a");
+		expect(await sigmaUnder(emit, ctxFor("session-b"))).toEqual({});
+		expect(await sigmaUnder(emit, ctxFor("session-a"))).toEqual({ objective: "a" });
 	});
 
-	test("a context without a session id fails the tool call unless statePath is set", async () => {
-		const pi = fakePi();
-		await installPiState(pi, { homeDir, env: {}, log: () => {} });
-		await expect(pi.tools.get("state_get")!.execute("g", {})).rejects.toThrow(/no session id/);
+	test("a context without a session id fails the projection unless statePath is set", async () => {
+		const emit = await installedPi();
+		await expect(sigmaUnder(emit, {})).rejects.toThrow(/no session id/);
 	});
 
 	test("an unusable session id is rejected", async () => {
@@ -156,9 +167,7 @@ describe("state path lookup chain", () => {
 	});
 
 	test("an explicit statePath does not touch ctx", async () => {
-		const pi = fakePi();
-		const statePath = join(projectDir, "explicit.json");
-		await installPiState(pi, { homeDir, env: {}, statePath, log: () => {} });
+		const emit = await installedPi({ statePath: join(projectDir, "explicit.json") });
 		const ctx = {
 			sessionManager: {
 				getSessionId: () => {
@@ -166,8 +175,7 @@ describe("state path lookup chain", () => {
 				},
 			},
 		};
-		const got = await pi.tools.get("state_get")!.execute("g", {}, undefined, undefined, ctx);
-		expect(JSON.parse(got.content[0]!.text).exists).toBe(false);
+		expect(await sigmaUnder(emit, ctx)).toEqual({});
 	});
 
 	test("PI_CODING_AGENT_DIR replaces ~/.pi/agent as the base directory", async () => {

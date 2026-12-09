@@ -1,65 +1,25 @@
-// The pi extension entrypoint: registers `state_get` and `state_commit` as local pi tools
-// backed by the file backend (`../backend`), and installs paper mode (`../stateboundary`).
-//
-// The tools are registered under their bare names (`state_get`, `state_commit`), one of
-// the spellings `STATE_COMMIT_TOOL_NAMES` (statewindow.ts) recognizes for a
-// `state_commit` result.
+// The pi extension entrypoint: installs paper mode (`../stateboundary`) over Σ stored by the
+// file backend (`../backend`). Each assistant message carries a state patch, validated and
+// merged by `../agentstate` before the message's action runs.
 
-import {
-	type DocObject,
-	type DocValue,
-	declaredKeys,
-	declaredTypes,
-	JsonNumber,
-	marshal,
-	type Schema,
-	schemaCap,
-} from "../agentstate/index.js";
+import { marshal, parsePatch } from "../agentstate/index.js";
 import { commitFileState, readFileState } from "../backend/index.js";
 import {
 	type BoundaryAPI,
 	installPaperMode,
-	installStateCommitCache,
-	paperSetting,
-	seedStateCommitCache,
+	type PaperStore,
 	stateBoundaryNotInstalled,
+	stateWindowSetting,
 } from "../stateboundary/index.js";
 import { applyAutoMaxStateBytes, contextWindowFromModelHolder, contextWindowTokensFromEnv } from "./autocap.js";
 import { paperOptionsFromEnv } from "./env.js";
 import { resolveSchema } from "./loadschema.js";
-import { stateCommitInputSchema } from "./patchschema.js";
+import { patchSchemaText } from "./patchschema.js";
 import { stateLocator } from "./statepath.js";
 
-// --- the slice of pi's extension API this entrypoint depends on -------------------
-// Declared structurally; this package has no `pi` dependency.
-
-export interface PiTextContent {
-	type: "text";
-	text: string;
-}
-
-export interface PiToolResult {
-	content: PiTextContent[];
-	details?: unknown;
-}
-
-export interface PiToolDefinition {
-	name: string;
-	label: string;
-	description: string;
-	parameters: unknown;
-	execute(
-		toolCallId: string,
-		params: unknown,
-		signal?: AbortSignal,
-		onUpdate?: unknown,
-		ctx?: unknown,
-	): Promise<PiToolResult>;
-}
-
-export interface PiExtensionAPI extends BoundaryAPI {
-	registerTool(tool: PiToolDefinition): void;
-}
+/** The slice of pi's extension API this entrypoint depends on. Declared structurally; this
+ * package has no `pi` dependency. */
+export type PiExtensionAPI = BoundaryAPI;
 
 export interface PiStateOptions {
 	/** An explicit schema file; a missing one is an error. When unset, the schema is looked
@@ -77,90 +37,9 @@ export interface PiStateOptions {
 	log?: (message: string) => void;
 }
 
-// pi coerces arguments before execute. Patch numbers arrive as JS numbers and are
-// stored as String(v); arbitrary-precision digits may already be lost. See README.
-
-function toDocValue(v: unknown): DocValue {
-	if (v === null) return null;
-	if (typeof v === "boolean" || typeof v === "string") return v;
-	if (typeof v === "number") {
-		if (!Number.isFinite(v)) throw new Error(`patch number ${v} is not finite`);
-		return new JsonNumber(String(v));
-	}
-	if (Array.isArray(v)) return v.map(toDocValue);
-	if (typeof v === "object") {
-		const out: DocObject = {};
-		for (const [key, value] of Object.entries(v as Record<string, unknown>)) out[key] = toDocValue(value);
-		return out;
-	}
-	throw new Error(`patch value of type ${typeof v} is not representable in a state document`);
-}
-
-function toPatchDoc(raw: unknown): DocObject {
-	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-		const got = raw === null ? "null" : Array.isArray(raw) ? "array" : typeof raw;
-		throw new Error(`patch must be a JSON object, got ${got}`);
-	}
-	const out: DocObject = {};
-	for (const [key, value] of Object.entries(raw as Record<string, unknown>)) out[key] = toDocValue(value);
-	return out;
-}
-
-// --- the two tools --------------------------------------------------------------------
-
-function stateGetEnvelope(schema: Schema, stored: Awaited<ReturnType<typeof readFileState>>): string {
-	const keys = JSON.stringify(declaredKeys(schema));
-	const types = JSON.stringify(declaredTypes(schema));
-	const cap = schemaCap(schema);
-	if (!stored.exists) {
-		return `{"ok":true,"version":0,"doc":{},"exists":false,"note":"no state yet — commit with version 0 to create it","declaredKeys":${keys},"declaredTypes":${types},"maxStateBytes":${cap}}`;
-	}
-	return `{"ok":true,"version":${stored.version},"doc":${marshal(stored.doc)},"exists":true,"declaredKeys":${keys},"declaredTypes":${types},"maxStateBytes":${cap}}`;
-}
-
-function stateGetTool(schema: Schema, locate: (ctx: unknown) => Promise<string>): PiToolDefinition {
-	return {
-		name: "state_get",
-		label: "state_get",
-		description:
-			"Read your durable working state (Σ) and the schema it must fit — call this before your first state_commit.",
-		parameters: { type: "object", properties: {}, additionalProperties: false },
-		execute: async (_toolCallId, _params, _signal, _onUpdate, ctx) => ({
-			content: [{ type: "text", text: stateGetEnvelope(schema, await readFileState(await locate(ctx))) }],
-		}),
-	};
-}
-
-function stateCommitTool(schema: Schema, locate: (ctx: unknown) => Promise<string>): PiToolDefinition {
-	return {
-		name: "state_commit",
-		label: "state_commit",
-		description:
-			"Commit a patch to your durable working state (Σ). A null value at a key deletes it. Requires the version you last read (0 if you have none yet) as a compare-and-set token: a commit decided against an older version is refused.",
-		parameters: stateCommitInputSchema(schema),
-		execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
-			const args = (params ?? {}) as { patch?: unknown; version?: unknown };
-			if (args.version === undefined || args.version === null) {
-				throw new Error(
-					"state_commit requires version: the version you read with state_get (0 if you have no state yet)",
-				);
-			}
-			const version = Number(args.version);
-			if (!Number.isInteger(version) || version < 0) {
-				throw new Error(`version must be a non-negative integer, got ${JSON.stringify(args.version)}`);
-			}
-			const patch = toPatchDoc(args.patch ?? {});
-			const result = await commitFileState(await locate(ctx), schema, patch, version);
-			const text = `{"ok":true,"version":${result.version},"doc":${marshal(result.doc)},"declaredTypes":${JSON.stringify(declaredTypes(schema))},"maxStateBytes":${schemaCap(schema)}}`;
-			return { content: [{ type: "text", text }] };
-		},
-	};
-}
-
 /**
- * Installs the state loop: registers the two tools backed by the file backend and
- * installs paper mode. Paper mode logs and skips its handlers when the kill switch, the
- * cycle count, or `PI_STATE_REQUIRE_COMMIT` refuses.
+ * Installs the state loop: paper mode over the file backend. Logs and installs nothing when
+ * the kill switch or the cycle count refuses.
  */
 export async function installPiState(pi: PiExtensionAPI, opts: PiStateOptions = {}): Promise<void> {
 	const env = opts.env ?? process.env;
@@ -174,15 +53,30 @@ export async function installPiState(pi: PiExtensionAPI, opts: PiStateOptions = 
 	// Install-time resolution: before a session starts, only the env var is available.
 	applyAutoMaxStateBytes(schema, declaredMaxStateBytes, contextWindowTokensFromEnv(env), log);
 
-	pi.registerTool(stateGetTool(schema, locate));
-	pi.registerTool(stateCommitTool(schema, locate));
-
-	installStateCommitCache(pi);
-	const setting = paperSetting(paperOptionsFromEnv(env));
-	if ("condition" in setting) log(stateBoundaryNotInstalled(setting));
-	else installPaperMode(pi, setting, { log });
+	const setting = stateWindowSetting(paperOptionsFromEnv(env));
+	if ("condition" in setting) {
+		log(stateBoundaryNotInstalled(setting));
+		return;
+	}
+	// The version of Σ each state file's latest prompt carried. A patch commits against it, so
+	// a write made since that prompt was built refuses the patch (StaleStateVersionError).
+	const promptVersions = new Map<string, number>();
+	const store: PaperStore = {
+		read: async (ctx) => {
+			const path = await locate(ctx);
+			const state = await readFileState(path);
+			promptVersions.set(path, state.version);
+			return marshal(state.doc);
+		},
+		apply: async (ctx, patch) => {
+			const path = await locate(ctx);
+			const version = promptVersions.get(path) ?? (await readFileState(path)).version;
+			await commitFileState(path, schema, parsePatch(patch), version);
+		},
+		schema: () => patchSchemaText(schema),
+	};
+	installPaperMode(pi, setting, store, { log });
 	pi.on("session_start", (_event, ctx) => {
-		seedStateCommitCache(ctx, log);
 		// A model's contextWindow takes precedence over the env var (see autocap.ts).
 		const contextWindowTokens = contextWindowFromModelHolder(ctx) ?? contextWindowTokensFromEnv(env);
 		applyAutoMaxStateBytes(schema, declaredMaxStateBytes, contextWindowTokens, log);
