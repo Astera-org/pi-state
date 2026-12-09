@@ -1,6 +1,6 @@
 // End-to-end tests of the standalone entrypoint: a fake `pi` host, the full wiring
-// installed against it, a real state file on disk, and `replaceTranscript` receiving the
-// bounded transcript after a commit.
+// installed against it, a real state file on disk, and the `context` projection carrying
+// Σ after a commit.
 
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,24 +10,24 @@ import { readFileState } from "../src/backend/index.js";
 import { installPiState, type PiExtensionAPI, type PiToolDefinition } from "../src/entrypoint/index.js";
 import { resetStateCommitCache, stateCommitCache } from "../src/stateboundary/index.js";
 
-function fakePi(overrides: Partial<PiExtensionAPI> = {}): PiExtensionAPI & {
+function fakePi(): PiExtensionAPI & {
 	handlers: Array<{ event: string; handler: (event: unknown, ctx: unknown) => unknown }>;
 	tools: Map<string, PiToolDefinition>;
-	calls: Array<{ messages: unknown[]; options: unknown }>;
 } {
 	const handlers: Array<{ event: string; handler: (event: unknown, ctx: unknown) => unknown }> = [];
 	const tools = new Map<string, PiToolDefinition>();
-	const calls: Array<{ messages: unknown[]; options: unknown }> = [];
 	return {
 		handlers,
 		tools,
-		calls,
 		on: (event, handler) => handlers.push({ event, handler }),
 		registerTool: (tool) => tools.set(tool.name, tool),
-		replaceTranscript: (messages, options) => calls.push({ messages, options }),
-		appendEntry: () => {},
-		...overrides,
 	};
+}
+
+/** The messages the `context` handler projects over `held`. */
+function project(pi: ReturnType<typeof fakePi>, held: unknown[]): unknown[] {
+	const context = pi.handlers.find((h) => h.event === "context")!.handler;
+	return (context({ messages: held }, {}) as { messages: unknown[] }).messages;
 }
 
 const msgEntry = (message: Record<string, unknown>) => ({ type: "message", message });
@@ -65,16 +65,6 @@ afterEach(async () => {
 	await rm(dir, { recursive: true, force: true });
 });
 
-test("refuses loudly — throws — when this pi exposes no replaceTranscript", async () => {
-	const pi = fakePi({ replaceTranscript: undefined });
-	await expect(installPiState(pi, { schemaPath, statePath, env: { PI_STATE_MODE: "boundary" } })).rejects.toThrow(
-		/replaceTranscript/,
-	);
-	// No tool or handler is registered.
-	expect(pi.tools.size).toBe(0);
-	expect(pi.handlers.length).toBe(0);
-});
-
 test("refuses when no schema file is present, naming the path", async () => {
 	const pi = fakePi();
 	await expect(installPiState(pi, { schemaPath: join(dir, "missing-schema.json"), statePath })).rejects.toThrow(
@@ -82,15 +72,17 @@ test("refuses when no schema file is present, naming the path", async () => {
 	);
 });
 
-describe("the full chain: tool call -> file write -> Σ cache -> boundary -> replaceTranscript", () => {
-	test("a state_commit call writes the file, and the next turn's boundary carries it", async () => {
+describe("the full chain: tool call -> file write -> Σ cache -> context projection", () => {
+	beforeEach(() => {
+		resetStateCommitCache();
+	});
+
+	test("a state_commit call writes the file, and the next model call's context carries it", async () => {
 		const pi = fakePi();
-		const logs: string[] = [];
 		await installPiState(pi, {
 			schemaPath,
 			statePath,
-			env: { PI_STATE_MODE: "boundary", PI_STATE_LOOP: "true", PI_STATE_WINDOW_CYCLES: "1" },
-			log: (m) => logs.push(m),
+			env: { PI_STATE_LOOP: "true", PI_STATE_WINDOW_CYCLES: "1" },
 		});
 
 		expect([...pi.tools.keys()].sort()).toEqual(["state_commit", "state_get"]);
@@ -118,13 +110,7 @@ describe("the full chain: tool call -> file write -> Σ cache -> boundary -> rep
 		const raw = await readFile(statePath, "utf8");
 		expect(() => JSON.parse(raw)).not.toThrow();
 
-		// Deliver tool_result, then turn_end, over the current branch.
-		const branch = [
-			msgEntry(userMsg("go")),
-			msgEntry(callMsg("call-1", "state_commit")),
-			msgEntry(toolResultMsg("call-1", "state_commit", commitText)),
-		];
-		const ctx = { sessionManager: { getBranch: () => branch } };
+		// Deliver tool_result, then project the next model call's context.
 		const event = {
 			type: "tool_result",
 			toolName: "state_commit",
@@ -132,22 +118,23 @@ describe("the full chain: tool call -> file write -> Σ cache -> boundary -> rep
 			isError: false,
 			content: [{ type: "text", text: commitText }],
 		};
+		for (const h of pi.handlers) if (h.event === "tool_result") h.handler(event, {});
 
-		for (const h of pi.handlers) if (h.event === "tool_result") h.handler(event, ctx);
-		for (const h of pi.handlers) if (h.event === "turn_end") h.handler({}, ctx);
+		const held = [
+			userMsg("earlier"),
+			userMsg("go"),
+			callMsg("call-1", "state_commit"),
+			toolResultMsg("call-1", "state_commit", commitText),
+		];
+		const messages = project(pi, held);
 
-		// replaceTranscript is called once, with Σ first, then the held cycle.
-		expect(pi.calls.length).toBe(1);
-		const { messages, options } = pi.calls[0]!;
-		expect((options as Record<string, unknown>).deliverAs).toBe("steer");
+		// Σ first, then the newest user turn and the trailing cycle.
 		expect(messages.length).toBe(4);
 		const sigma = messages[0] as { role: string; content: string };
 		expect(sigma.role).toBe("user");
 		expect(sigma.content).toContain("durable working state");
 		expect(sigma.content).toContain('"objective":"ship it"');
-		expect(messages[1]).toEqual(userMsg("go"));
-		expect(messages[2]).toEqual(callMsg("call-1", "state_commit"));
-		expect(messages[3]).toEqual(toolResultMsg("call-1", "state_commit", commitText));
+		expect(messages.slice(1)).toEqual(held.slice(1));
 	});
 
 	test("a stale-version commit throws (isError, in pi's own vocabulary) and writes nothing", async () => {
@@ -162,18 +149,13 @@ describe("the full chain: tool call -> file write -> Σ cache -> boundary -> rep
 		expect(state.doc.objective).toBe("a");
 	});
 
-	test("PI_STATE_LOOP=off installs the tools but not the boundary", async () => {
+	test("PI_STATE_LOOP=off installs the tools but not the projection", async () => {
 		const pi = fakePi();
 		const logs: string[] = [];
 		await installPiState(pi, { schemaPath, statePath, env: { PI_STATE_LOOP: "off" }, log: (m) => logs.push(m) });
 		expect(pi.tools.size).toBe(2);
 		expect(logs.some((l) => l.includes("kill switch is off"))).toBe(true);
-
-		await pi.tools.get("state_commit")!.execute("call-1", { patch: { objective: "a" }, version: 0 });
-		const branch = [msgEntry(userMsg("go")), msgEntry(callMsg("call-1", "state_commit"))];
-		const ctx = { sessionManager: { getBranch: () => branch } };
-		for (const h of pi.handlers) if (h.event === "turn_end") h.handler({}, ctx);
-		expect(pi.calls.length).toBe(0);
+		expect(pi.handlers.map((h) => h.event)).not.toContain("context");
 	});
 });
 
@@ -190,7 +172,7 @@ describe("restart survival: Σ outlives the process", () => {
 		await installPiState(firstProcess, {
 			schemaPath,
 			statePath,
-			env: { PI_STATE_MODE: "boundary", PI_STATE_LOOP: "true", PI_STATE_WINDOW_CYCLES: "1" },
+			env: { PI_STATE_LOOP: "true", PI_STATE_WINDOW_CYCLES: "1" },
 		});
 		const commitResult = await firstProcess.tools
 			.get("state_commit")!
@@ -210,12 +192,10 @@ describe("restart survival: Σ outlives the process", () => {
 
 		// --- Process 2: new installation against the same state file. ---
 		const secondProcess = fakePi();
-		const logs: string[] = [];
 		await installPiState(secondProcess, {
 			schemaPath,
 			statePath,
-			env: { PI_STATE_MODE: "boundary", PI_STATE_LOOP: "true", PI_STATE_WINDOW_CYCLES: "1" },
-			log: (m) => logs.push(m),
+			env: { PI_STATE_LOOP: "true", PI_STATE_WINDOW_CYCLES: "1" },
 		});
 
 		// On `session_start` the branch already contains process 1's commit as a `toolResult`
@@ -235,23 +215,8 @@ describe("restart survival: Σ outlives the process", () => {
 			"session_start's reseed should have recovered the first process's commit from history",
 		).toEqual({ toolName: "state_commit", toolCallId: "call-1", text: commitText });
 
-		// Process 2 observes the tool_result for the call process 1 already executed, then
-		// `turn_end` fires over the current branch.
-		const toolResultEvent = {
-			type: "tool_result",
-			toolName: "state_commit",
-			toolCallId: "call-1",
-			isError: false,
-			content: [{ type: "text", text: commitText }],
-		};
-		const turnCtx = { sessionManager: { getBranch: () => preRestartBranch } };
-		for (const h of secondProcess.handlers) if (h.event === "tool_result") h.handler(toolResultEvent, turnCtx);
-		for (const h of secondProcess.handlers) if (h.event === "turn_end") h.handler({}, turnCtx);
-
-		// The boundary fires and carries the Σ process 1 committed.
-		expect(secondProcess.calls.length).toBe(1);
-		const { messages, options } = secondProcess.calls[0]!;
-		expect((options as Record<string, unknown>).deliverAs).toBe("steer");
+		// The next model call's context carries the Σ process 1 committed.
+		const messages = project(secondProcess, [userMsg("continue")]);
 		const sigma = messages[0] as { role: string; content: string };
 		expect(sigma.role).toBe("user");
 		expect(sigma.content).toContain("version 1");
@@ -333,64 +298,27 @@ describe("auto sizing (the default for a schema with no maxStateBytes): resolvin
 	});
 });
 
-describe("PI_STATE_MODE", () => {
+describe("paper mode", () => {
 	const handlerEvents = (pi: ReturnType<typeof fakePi>) => pi.handlers.map((h) => h.event);
 
-	test("paper installs the paper handlers and no turn_end boundary", async () => {
+	test("installs the contract, projection and commit enforcement handlers", async () => {
 		const pi = fakePi();
-		await installPiState(pi, { schemaPath, statePath, env: { PI_STATE_MODE: "paper" } });
+		await installPiState(pi, { schemaPath, statePath, env: {} });
 		const events = handlerEvents(pi);
 		for (const event of ["before_agent_start", "context", "message_end", "tool_call"])
 			expect(events).toContain(event);
-		expect(events).not.toContain("turn_end");
 	});
 
-	test("paper installs on a pi without replaceTranscript", async () => {
-		const pi = fakePi({ replaceTranscript: undefined });
-		await installPiState(pi, { schemaPath, statePath, env: { PI_STATE_MODE: "paper" } });
-		expect([...pi.tools.keys()].sort()).toEqual(["state_commit", "state_get"]);
-		expect(handlerEvents(pi)).toContain("context");
-	});
-
-	test("unset and empty mode install paper mode, without a turn_end boundary", async () => {
-		for (const env of [{}, { PI_STATE_MODE: "" }]) {
-			const pi = fakePi({ replaceTranscript: undefined });
-			await installPiState(pi, { schemaPath, statePath, env });
-			const events = handlerEvents(pi);
-			expect(events).toContain("context");
-			expect(events).not.toContain("turn_end");
-		}
-	});
-
-	test("boundary refuses a pi without replaceTranscript", async () => {
-		const pi = fakePi({ replaceTranscript: undefined });
-		await expect(installPiState(pi, { schemaPath, statePath, env: { PI_STATE_MODE: "boundary" } })).rejects.toThrow(
-			/replaceTranscript/,
+	test("the system prompt carries the contract", async () => {
+		const pi = fakePi();
+		await installPiState(pi, { schemaPath, statePath, env: {} });
+		const handler = pi.handlers.find((h) => h.event === "before_agent_start")!.handler;
+		expect((handler({ systemPrompt: "base" }, {}) as { systemPrompt: string }).systemPrompt).toMatch(
+			/^base\n\n.*state_commit/s,
 		);
 	});
 
-	test("boundary installs the turn_end boundary and no paper handlers", async () => {
-		const pi = fakePi();
-		await installPiState(pi, { schemaPath, statePath, env: { PI_STATE_MODE: "boundary" } });
-		const events = handlerEvents(pi);
-		expect(events).toContain("turn_end");
-		for (const event of ["before_agent_start", "context", "message_end", "tool_call"])
-			expect(events).not.toContain(event);
-	});
-
-	test("the system prompt carries the contract in paper mode and not in boundary mode", async () => {
-		const prompt = async (env: NodeJS.ProcessEnv) => {
-			const pi = fakePi();
-			await installPiState(pi, { schemaPath, statePath, env });
-			const handler = pi.handlers.find((h) => h.event === "before_agent_start")?.handler;
-			return handler?.({ systemPrompt: "base" }, {}) as { systemPrompt: string } | undefined;
-		};
-		expect((await prompt({ PI_STATE_MODE: "paper" }))?.systemPrompt).toMatch(/^base\n\n.*state_commit/s);
-		expect((await prompt({}))?.systemPrompt).toMatch(/^base\n\n.*state_commit/s);
-		expect(await prompt({ PI_STATE_MODE: "boundary" })).toBeUndefined();
-	});
-
-	test("paper defaults to one trailing cycle and PI_STATE_WINDOW_CYCLES=0 keeps none", async () => {
+	test("defaults to one trailing cycle and PI_STATE_WINDOW_CYCLES=0 keeps none", async () => {
 		const held = [
 			userMsg("go"),
 			callMsg("a", "read"),
@@ -398,42 +326,24 @@ describe("PI_STATE_MODE", () => {
 			callMsg("b", "read"),
 			toolResultMsg("b", "read", "y"),
 		];
-		const project = async (env: NodeJS.ProcessEnv) => {
+		const projectWith = async (env: NodeJS.ProcessEnv) => {
 			const pi = fakePi();
 			await installPiState(pi, { schemaPath, statePath, env });
-			const context = pi.handlers.find((h) => h.event === "context")!.handler;
-			return (context({ messages: held }, {}) as { messages: unknown[] }).messages;
+			return project(pi, held);
 		};
-		expect((await project({ PI_STATE_MODE: "paper" })).length).toBe(4);
-		expect((await project({ PI_STATE_MODE: "paper", PI_STATE_WINDOW_CYCLES: "0" })).length).toBe(2);
-		expect((await project({ PI_STATE_MODE: "paper", PI_STATE_WINDOW_CYCLES: "2" })).length).toBe(6);
+		expect((await projectWith({})).length).toBe(4);
+		expect((await projectWith({ PI_STATE_WINDOW_CYCLES: "0" })).length).toBe(2);
+		expect((await projectWith({ PI_STATE_WINDOW_CYCLES: "2" })).length).toBe(6);
 	});
 
-	test("an invalid mode is refused: logged, with no mode handlers installed", async () => {
-		const pi = fakePi();
-		const logs: string[] = [];
-		await installPiState(pi, { schemaPath, statePath, env: { PI_STATE_MODE: "papr" }, log: (m) => logs.push(m) });
-		expect(pi.handlers.map((h) => h.event).filter((e) => e !== "session_start" && e !== "model_select")).toEqual([
-			"tool_result",
-		]);
-		expect(logs.some((l) => l.includes("[condition=state-mode fault=yes]"))).toBe(true);
-	});
-
-	test("an invalid mode on a pi without replaceTranscript is logged as a mode refusal, not thrown", async () => {
-		const pi = fakePi({ replaceTranscript: undefined });
-		const logs: string[] = [];
-		await installPiState(pi, { schemaPath, statePath, env: { PI_STATE_MODE: "papr" }, log: (m) => logs.push(m) });
-		expect(logs.some((l) => l.includes("[condition=state-mode fault=yes]"))).toBe(true);
-	});
-
-	test("an invalid PI_STATE_REQUIRE_COMMIT is refused in paper mode", async () => {
+	test("an invalid PI_STATE_REQUIRE_COMMIT is refused", async () => {
 		for (const bad of ["0", "some", "-2"]) {
 			const pi = fakePi();
 			const logs: string[] = [];
 			await installPiState(pi, {
 				schemaPath,
 				statePath,
-				env: { PI_STATE_MODE: "paper", PI_STATE_REQUIRE_COMMIT: bad },
+				env: { PI_STATE_REQUIRE_COMMIT: bad },
 				log: (m) => logs.push(m),
 			});
 			expect(handlerEvents(pi), bad).not.toContain("context");
@@ -442,26 +352,5 @@ describe("PI_STATE_MODE", () => {
 				bad,
 			).toBe(true);
 		}
-	});
-
-	test("PI_STATE_LOOP=off installs no paper handlers", async () => {
-		const pi = fakePi();
-		await installPiState(pi, {
-			schemaPath,
-			statePath,
-			env: { PI_STATE_MODE: "paper", PI_STATE_LOOP: "off" },
-			log: () => {},
-		});
-		expect(handlerEvents(pi)).not.toContain("context");
-	});
-
-	test("PI_STATE_REQUIRE_COMMIT is not read in boundary mode", async () => {
-		const pi = fakePi();
-		await installPiState(pi, {
-			schemaPath,
-			statePath,
-			env: { PI_STATE_MODE: "boundary", PI_STATE_REQUIRE_COMMIT: "bogus" },
-		});
-		expect(handlerEvents(pi)).toContain("turn_end");
 	});
 });

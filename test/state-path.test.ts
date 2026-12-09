@@ -16,8 +16,6 @@ function fakePi(): PiExtensionAPI & { tools: Map<string, PiToolDefinition> } {
 		tools,
 		on: () => {},
 		registerTool: (tool) => tools.set(tool.name, tool),
-		replaceTranscript: () => {},
-		appendEntry: () => {},
 	};
 }
 

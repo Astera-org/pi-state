@@ -1,11 +1,10 @@
 /**
- * State-loop configuration, successful-commit caching, exact doc/version extraction,
- * preamble generation, and transcript records. stateboundary.ts delivers the result.
+ * State-loop configuration, successful-commit caching, exact doc/version extraction, and
+ * preamble generation. stateboundary.ts and paper.ts deliver the result.
  * Malformed configuration disables the mode. Success requires pi's isError=false.
- * `sproot-state-window` is a persisted record type used by transcript readers.
  */
 /** The trailing tool-cycle depth used when N is not configured. Constant; Σ carries anything older. */
-export const DEFAULT_TOOL_CYCLES = 4;
+export const DEFAULT_TOOL_CYCLES = 1;
 /**
  * Maximum trailing cycles. At roughly 500–2000 tokens per cycle, 20 cycles occupy
  * 10–40k tokens. Some external callers use the same write-boundary ceiling.
@@ -26,8 +25,6 @@ export const STATE_COMMIT_TOOL_NAMES = ["state_commit", "mcp__sproot__state_comm
  */
 export const STATE_COMMIT_VERSION_KEY = "version";
 export const STATE_COMMIT_DOC_KEY = "doc";
-/** The custom entry type appended (pi.appendEntry) for every boundary record. Persisted format; do not rename. */
-export const STATE_WINDOW_ENTRY_TYPE = "sproot-state-window";
 /** Prefix of this module's diagnostics. */
 const LOG_PREFIX = "pi-state-window";
 /**
@@ -76,10 +73,7 @@ export function quoted(raw) {
         return "(unset)";
     return JSON.stringify(raw.length > MAX_QUOTED ? `${raw.slice(0, MAX_QUOTED)}…` : raw);
 }
-/**
- * The mode's configuration, or the condition that turned it off. `resolveStateWindow` is
- * derived from this function.
- */
+/** The mode's configuration, or the condition that turned it off. */
 export function stateWindowSetting(options) {
     const kill = killSwitch(options.killSwitch);
     if (kill !== "allow") {
@@ -91,13 +85,6 @@ export function stateWindowSetting(options) {
                 : `killSwitch=${quoted(options.killSwitch)} is not one of 1/true/yes/on; the kill switch refuses every value it does not recognize`,
         };
     }
-    if (!options.enabled) {
-        return {
-            condition: "mode",
-            fault: true,
-            reason: "enabled=false — nothing configured the state loop for this session",
-        };
-    }
     const cycles = parseToolCycles(options.cycles);
     if (cycles === null) {
         return {
@@ -107,11 +94,6 @@ export function stateWindowSetting(options) {
         };
     }
     return { cycles };
-}
-/** The mode's configuration, or null when it is off (the default, kill-switched, or malformed). */
-export function resolveStateWindow(options) {
-    const setting = stateWindowSetting(options);
-    return "condition" in setting ? null : setting;
 }
 export function isStateCommitToolName(name) {
     return typeof name === "string" && STATE_COMMIT_TOOL_NAMES.includes(name);
@@ -405,7 +387,6 @@ const JSON_NUMBER = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/;
  *
  * The prompt receives exact doc/version bytes. JSON.parse rounds 9999999999999999 to
  * 10000000000000000; reserialization can exceed the measured canonical byte cap.
- * Numeric version is for StateWindowEntryData only; the prompt uses versionText.
  */
 export function sigmaFromResult(cached) {
     if (cached === null)
@@ -416,25 +397,6 @@ export function sigmaFromResult(cached) {
     const versionText = rawJsonMember(cached.text, STATE_COMMIT_VERSION_KEY);
     if (versionText === null || !JSON_NUMBER.test(versionText))
         return null;
-    return { toolCallId: cached.toolCallId, text: cached.text, version: Number(versionText), versionText, doc };
-}
-/**
- * Persist one boundary record, or the failure marker, into the transcript under
- * STATE_WINDOW_ENTRY_TYPE. If `appendEntry` is missing or throws, only the record is lost.
- */
-export function recordStateWindowIntoTranscript(pi, data, log) {
-    if (typeof pi.appendEntry !== "function") {
-        log?.(`[${LOG_PREFIX}] pi.appendEntry is unavailable — the rewrite was not recorded`);
-        return;
-    }
-    try {
-        pi.appendEntry(STATE_WINDOW_ENTRY_TYPE, data);
-    }
-    catch (err) {
-        log?.(`[${LOG_PREFIX}] appendEntry failed — the rewrite was not recorded: ${describe(err)}`);
-    }
-}
-function describe(err) {
-    return err instanceof Error ? err.message : String(err);
+    return { versionText, doc };
 }
 //# sourceMappingURL=statewindow.js.map

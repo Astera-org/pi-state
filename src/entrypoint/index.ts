@@ -1,6 +1,5 @@
 // The pi extension entrypoint: registers `state_get` and `state_commit` as local pi tools
-// backed by the file backend (`../backend`), and installs the transcript boundary
-// (`../stateboundary`).
+// backed by the file backend (`../backend`), and installs paper mode (`../stateboundary`).
 //
 // The tools are registered under their bare names (`state_get`, `state_commit`), one of
 // the spellings `STATE_COMMIT_TOOL_NAMES` (statewindow.ts) recognizes for a
@@ -20,16 +19,13 @@ import { commitFileState, readFileState } from "../backend/index.js";
 import {
 	type BoundaryAPI,
 	installPaperMode,
-	installStateBoundary,
 	installStateCommitCache,
 	paperSetting,
-	recordStateWindowIntoTranscript,
 	seedStateCommitCache,
 	stateBoundaryNotInstalled,
-	stateModeSetting,
 } from "../stateboundary/index.js";
 import { applyAutoMaxStateBytes, contextWindowFromModelHolder, contextWindowTokensFromEnv } from "./autocap.js";
-import { ENV_STATE_MODE, paperOptionsFromEnv, stateWindowOptionsFromEnv } from "./env.js";
+import { paperOptionsFromEnv } from "./env.js";
 import { resolveSchema } from "./loadschema.js";
 import { stateCommitInputSchema } from "./patchschema.js";
 import { stateLocator } from "./statepath.js";
@@ -163,21 +159,11 @@ function stateCommitTool(schema: Schema, locate: (ctx: unknown) => Promise<strin
 
 /**
  * Installs the state loop: registers the two tools backed by the file backend and
- * installs the transcript boundary.
- *
- * In boundary mode, throws when `pi` exposes no `replaceTranscript`. The check runs first,
- * before the schema is resolved. Paper mode does not use `replaceTranscript` and skips the
- * check. (The mode logs and skips for its other decline reasons, such as the kill switch,
- * an invalid cycle count, `PI_STATE_MODE`, or `PI_STATE_REQUIRE_COMMIT`.)
+ * installs paper mode. Paper mode logs and skips its handlers when the kill switch, the
+ * cycle count, or `PI_STATE_REQUIRE_COMMIT` refuses.
  */
 export async function installPiState(pi: PiExtensionAPI, opts: PiStateOptions = {}): Promise<void> {
 	const env = opts.env ?? process.env;
-	const mode = stateModeSetting(env[ENV_STATE_MODE]);
-	if (mode === "boundary" && typeof pi.replaceTranscript !== "function") {
-		throw new Error(
-			"[pi-state] this pi exposes no replaceTranscript — pi-state cannot bound the prompt on this host, so it refuses to install rather than run a state loop that can never take effect",
-		);
-	}
 	const log = opts.log ?? ((message: string) => console.error(message));
 	const locate = stateLocator({ statePath: opts.statePath, homeDir: opts.homeDir, log });
 	const schema = await resolveSchema({ schemaPath: opts.schemaPath, homeDir: opts.homeDir, log });
@@ -191,21 +177,10 @@ export async function installPiState(pi: PiExtensionAPI, opts: PiStateOptions = 
 	pi.registerTool(stateGetTool(schema, locate));
 	pi.registerTool(stateCommitTool(schema, locate));
 
-	// Registered before the boundary: both are `tool_result` handlers run in registration
-	// order, and the cache must observe a result before the boundary reads Σ (see
-	// stateboundary.ts's `installStateBoundary`).
 	installStateCommitCache(pi);
-	if (mode === "paper") {
-		const setting = paperSetting(paperOptionsFromEnv(env));
-		if ("condition" in setting) log(stateBoundaryNotInstalled(setting));
-		else installPaperMode(pi, setting, { log });
-	} else if (typeof mode === "object") {
-		log(stateBoundaryNotInstalled(mode));
-	} else {
-		const record = (data: Parameters<typeof recordStateWindowIntoTranscript>[1]) =>
-			recordStateWindowIntoTranscript(pi, data, log);
-		installStateBoundary(pi, stateWindowOptionsFromEnv(env), record, { log });
-	}
+	const setting = paperSetting(paperOptionsFromEnv(env));
+	if ("condition" in setting) log(stateBoundaryNotInstalled(setting));
+	else installPaperMode(pi, setting, { log });
 	pi.on("session_start", (_event, ctx) => {
 		seedStateCommitCache(ctx, log);
 		// A model's contextWindow takes precedence over the env var (see autocap.ts).
