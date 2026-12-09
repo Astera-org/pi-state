@@ -34,7 +34,7 @@ const toolRes = (id: string, text = "") => ({
 const commitMsg = (version: number, ...rest: Array<[id: string, name: string]>) => ({
 	role: "assistant",
 	content: [
-		{ type: "toolCall", id: "k", name: "state_commit", arguments: { version } },
+		{ type: "toolCall", id: "k", name: "state_commit", arguments: { patch: {}, version } },
 		...rest.map(([id, name]) => ({ type: "toolCall", id, name, arguments: {} })),
 	],
 	timestamp: 1,
@@ -89,19 +89,34 @@ function install(options: Parameters<typeof paperSetting>[0] = {}, current: Sigm
 
 /** Delivers an assistant message with the named tool calls, then the tool_call event for `target`. */
 function toolCallOutcome(h: ReturnType<typeof install>, names: string[], target: string) {
-	h.call("message_end", { message: callsMsg(...names.map((n, i): [string, string] => [`t${i}`, n])) });
-	return h.call("tool_call", { toolName: target, toolCallId: "x", input: {} });
+	const calls = names.map((n, i): [string, string] => [`t${i}`, n]);
+	h.call("message_end", { message: callsMsg(...calls) });
+	const id = calls.find(([, n]) => n === target)![0];
+	return h.call("tool_call", { toolName: target, toolCallId: id, input: {} });
+}
+
+/** pi finalizing a commit-first message and preflighting its state_commit, which it does before any later call. */
+function commitSent(h: ReturnType<typeof install>, version: number, ...rest: Array<[id: string, name: string]>) {
+	h.call("message_end", { message: commitMsg(version, ...rest) });
+	h.call("tool_call", { toolName: "state_commit", toolCallId: "k", input: { patch: {}, version } });
 }
 
 /** pi's report that the state_commit call `id` landed, and Σ moving to the version it proved. */
 function commitLanded(h: ReturnType<typeof install>, id: string, version: number) {
 	h.call("tool_result", { toolName: "state_commit", toolCallId: id, isError: false, content: [] });
+	h.call("tool_execution_end", { toolName: "state_commit", toolCallId: id, isError: false });
 	h.sigma.current = commitResult(version);
 }
 
 /** pi's report that the state_commit call `id` was refused: Σ does not move. */
 function commitRefused(h: ReturnType<typeof install>, id: string) {
 	h.call("tool_result", { toolName: "state_commit", toolCallId: id, isError: true, content: [] });
+	h.call("tool_execution_end", { toolName: "state_commit", toolCallId: id, isError: true });
+}
+
+/** pi ending the state_commit call `id` without running it: rejected arguments, or another extension's block. */
+function commitRejected(h: ReturnType<typeof install>, id: string) {
+	h.call("tool_execution_end", { toolName: "state_commit", toolCallId: id, isError: true });
 }
 
 beforeEach(() => resetStateCommitCache());
@@ -411,7 +426,7 @@ describe("installPaperMode: commit enforcement", () => {
 		expect(toolCallOutcome(h, ["read"], "read")).toEqual({ block: true, reason: PAPER_COMMIT_REQUIRED_REASON });
 		expect(PAPER_COMMIT_REQUIRED_REASON).toBe(
 			"this action was refused: every action needs a state_commit in the same message. " +
-				"Call state_commit with the version shown in Σ, then repeat this action.",
+				"Send state_commit with the version shown in Σ first, then this action.",
 		);
 	});
 
@@ -482,7 +497,7 @@ describe("installPaperMode: commit enforcement", () => {
 	test("K: a state_commit message resets the count", () => {
 		const h = install({ requireCommit: "2" });
 		expect(toolCallOutcome(h, ["read"], "read")).toBeUndefined();
-		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
+		commitSent(h, 3, ["r", "read"]);
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
 		commitLanded(h, "k", 4);
 		expect(toolCallOutcome(h, ["read"], "read")).toBeUndefined();
@@ -491,14 +506,14 @@ describe("installPaperMode: commit enforcement", () => {
 
 	test("K: a refused commit holds actions before the count is consulted", () => {
 		const h = install({ requireCommit: "5" });
-		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
+		commitSent(h, 3, ["r", "read"]);
 		commitRefused(h, "k");
 		expect(toolCallOutcome(h, ["read"], "read")).toMatchObject({ block: true, reason: PAPER_COMMIT_HELD_REASON });
 	});
 
 	test("K=1: a stale commit holds its own action", () => {
 		const h = install({ requireCommit: "1" });
-		h.call("message_end", { message: commitMsg(2, ["r", "read"]) });
+		commitSent(h, 2, ["r", "read"]);
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toMatchObject({
 			block: true,
 			reason: PAPER_COMMIT_STALE_REASON,
@@ -513,25 +528,25 @@ describe("installPaperMode: commit enforcement", () => {
 
 	test("every: holds the action of a message whose state_commit names a version Σ has passed", () => {
 		const h = install({});
-		h.call("message_end", { message: commitMsg(2, ["r", "read"]) });
+		commitSent(h, 2, ["r", "read"]);
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toEqual({
 			block: true,
 			reason: PAPER_COMMIT_STALE_REASON,
 		});
 		commitRefused(h, "k");
-		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
+		commitSent(h, 3, ["r", "read"]);
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toMatchObject({
 			block: true,
 			reason: PAPER_COMMIT_HELD_REASON,
 		});
 		commitLanded(h, "k", 4);
-		h.call("message_end", { message: commitMsg(4, ["r", "read"]) });
+		commitSent(h, 4, ["r", "read"]);
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
 	});
 
 	test("every: a commit that lands before the action is preflighted does not make it stale", () => {
 		const h = install({});
-		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
+		commitSent(h, 3, ["r", "read"]);
 		expect(h.call("tool_call", { toolName: "state_commit", toolCallId: "k", input: { version: 3 } })).toBeUndefined();
 		// Sequential execution: the commit runs and Σ moves before the action is preflighted.
 		commitLanded(h, "k", 4);
@@ -540,10 +555,10 @@ describe("installPaperMode: commit enforcement", () => {
 
 	test("every: holds every action after a state_commit pi refused, until one lands", () => {
 		const h = install({});
-		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
+		commitSent(h, 3, ["r", "read"]);
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
 		commitRefused(h, "k");
-		h.call("message_end", { message: commitMsg(3, ["r2", "read"]) });
+		commitSent(h, 3, ["r2", "read"]);
 		expect(h.call("tool_call", { toolName: "read2", toolCallId: "r2" })).toEqual({
 			block: true,
 			reason: PAPER_COMMIT_HELD_REASON,
@@ -555,10 +570,182 @@ describe("installPaperMode: commit enforcement", () => {
 		expect(h.call("tool_call", { toolName: "read2", toolCallId: "r2" })).toBeUndefined();
 	});
 
-	test("every: a commit licenses the action beside it and not the one after (parallel order)", () => {
+	test("every: after a refused commit, a commit that runs before its action and lands admits it (sequential order)", () => {
 		const h = install({});
-		h.call("message_end", { message: commitMsg(3, ["a", "read"]) });
-		expect(h.call("tool_call", { toolName: "state_commit", toolCallId: "k", input: { version: 3 } })).toBeUndefined();
+		commitSent(h, 3, ["r", "read"]);
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
+		commitRefused(h, "k");
+		commitSent(h, 3, ["r2", "read"]);
+		commitLanded(h, "k", 4);
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r2" })).toBeUndefined();
+	});
+
+	test("every: a commit placed before its action and ended without running holds it", () => {
+		for (const preflighted of [false, true]) {
+			const h = install({});
+			// Rejected arguments end the commit before the tool_call hook; another extension's block ends it
+			// after this handler admitted it. Either way pi ends it before preflighting the action.
+			if (preflighted) commitSent(h, 3, ["r", "read"]);
+			else h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
+			commitRejected(h, "k");
+			expect(h.call("tool_call", { toolName: "read", toolCallId: "r" }), String(preflighted)).toEqual({
+				block: true,
+				reason: PAPER_COMMIT_HELD_REASON,
+			});
+		}
+	});
+
+	test("every: the stale check goes on the nearest commit before the action (parallel MCP commits)", () => {
+		const commit = "mcp__sproot__state_commit";
+		const message = (first: number, second: number) => ({
+			role: "assistant",
+			content: [
+				{ type: "toolCall", id: "k1", name: commit, arguments: { patch: {}, version: first } },
+				{ type: "toolCall", id: "k2", name: commit, arguments: { patch: {}, version: second } },
+				{ type: "toolCall", id: "r", name: "read", arguments: {} },
+			],
+			timestamp: 1,
+		});
+		const h = install({});
+		h.call("message_end", { message: message(2, 3) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
+		const g = install({});
+		g.call("message_end", { message: message(3, 2) });
+		expect(g.call("tool_call", { toolName: "read", toolCallId: "r" })).toEqual({
+			block: true,
+			reason: PAPER_COMMIT_STALE_REASON,
+		});
+	});
+
+	test("every: a rejected commit holds the action behind a later commit still running (parallel MCP commits)", () => {
+		const commit = "mcp__sproot__state_commit";
+		const h = install({});
+		h.call("message_end", {
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "toolCall", id: "k1", name: commit, arguments: {} },
+					{ type: "toolCall", id: "k2", name: commit, arguments: { patch: {}, version: 3 } },
+					{ type: "toolCall", id: "r", name: "read", arguments: {} },
+				],
+				timestamp: 1,
+			},
+		});
+		h.call("tool_execution_end", { toolName: commit, toolCallId: "k1", isError: true });
+		h.call("tool_call", { toolName: commit, toolCallId: "k2", input: { patch: {}, version: 3 } });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toEqual({
+			block: true,
+			reason: PAPER_COMMIT_HELD_REASON,
+		});
+	});
+
+	test("every: a refused commit's late end does not undo a later commit that landed (parallel MCP commits)", () => {
+		const commit = "mcp__sproot__state_commit";
+		const h = install({});
+		h.call("message_end", {
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "toolCall", id: "k1", name: commit, arguments: { patch: {}, version: 3 } },
+					{ type: "toolCall", id: "k2", name: commit, arguments: { patch: {}, version: 3 } },
+				],
+				timestamp: 1,
+			},
+		});
+		h.call("tool_result", { toolName: commit, toolCallId: "k1", isError: true, content: [] });
+		commitLanded(h, "k2", 4);
+		h.call("tool_execution_end", { toolName: commit, toolCallId: "k1", isError: true });
+		h.call("message_end", { message: callsMsg(["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
+	});
+
+	test("every: a commit whose success a later handler turned into an error holds its action (sequential order)", () => {
+		const h = install({});
+		commitSent(h, 3, ["r", "read"]);
+		h.call("tool_result", { toolName: "state_commit", toolCallId: "k", isError: false, content: [] });
+		h.call("tool_execution_end", { toolName: "state_commit", toolCallId: "k", isError: true });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toEqual({
+			block: true,
+			reason: PAPER_COMMIT_HELD_REASON,
+		});
+	});
+
+	test("K: a nested commit pi rejected before execution holds the next action", () => {
+		const h = install({ requireCommit: "2" });
+		commitSent(h, 3, ["r", "read"]);
+		commitLanded(h, "k", 4);
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
+		h.call("tool_execution_end", { toolName: "state_commit", toolCallId: "n", parentToolCallId: "r", isError: true });
+		expect(toolCallOutcome(h, ["read"], "read")).toEqual({ block: true, reason: PAPER_COMMIT_HELD_REASON });
+	});
+
+	test("K: a nested commit pi refused holds past the next message", () => {
+		const h = install({ requireCommit: "2" });
+		commitSent(h, 3, ["r", "read"]);
+		commitLanded(h, "k", 4);
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
+		h.call("tool_result", {
+			toolName: "state_commit",
+			toolCallId: "n",
+			parentToolCallId: "r",
+			isError: true,
+			content: [],
+		});
+		expect(toolCallOutcome(h, ["read"], "read")).toEqual({ block: true, reason: PAPER_COMMIT_HELD_REASON });
+	});
+
+	test("every: a commit naming a version below Σ that lands before its action admits it (sequential order)", () => {
+		const h = install({});
+		commitSent(h, 0, ["r", "read"]);
+		commitLanded(h, "k", 1);
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
+	});
+
+	test("every: a rejected commit followed by one that lands licenses the next action", () => {
+		const h = install({});
+		h.call("message_end", {
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "toolCall", id: "k1", name: "state_commit", arguments: {} },
+					{ type: "toolCall", id: "k2", name: "state_commit", arguments: { patch: {}, version: 3 } },
+				],
+				timestamp: 1,
+			},
+		});
+		commitRejected(h, "k1");
+		h.call("tool_call", { toolName: "state_commit", toolCallId: "k2", input: { patch: {}, version: 3 } });
+		commitLanded(h, "k2", 4);
+		h.call("message_end", { message: callsMsg(["r", "read"]) });
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toBeUndefined();
+	});
+
+	test("every: a commit that runs before its action and is refused holds it (sequential order)", () => {
+		const h = install({});
+		commitSent(h, 3, ["r", "read"]);
+		commitRefused(h, "k");
+		expect(h.call("tool_call", { toolName: "read", toolCallId: "r" })).toEqual({
+			block: true,
+			reason: PAPER_COMMIT_HELD_REASON,
+		});
+	});
+
+	test("every: a commit licenses the action beside it and not the one after (parallel MCP commit)", () => {
+		const commit = "mcp__sproot__state_commit";
+		const h = install({});
+		h.call("message_end", {
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "toolCall", id: "k", name: commit, arguments: { patch: {}, version: 3 } },
+					{ type: "toolCall", id: "a", name: "read", arguments: {} },
+				],
+				timestamp: 1,
+			},
+		});
+		expect(
+			h.call("tool_call", { toolName: commit, toolCallId: "k", input: { patch: {}, version: 3 } }),
+		).toBeUndefined();
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "a", input: {} })).toBeUndefined();
 		commitLanded(h, "k", 4);
 		h.call("message_end", { message: callsMsg(["b", "read"]) });
@@ -594,13 +781,13 @@ describe("installPaperMode: commit enforcement", () => {
 		const h = install({});
 		// The store moved ahead of the cached Σ: state_get reported 2, and the commit names 2.
 		h.sigma.current = commitResult(1);
-		h.call("message_end", { message: commitMsg(2, ["r", "read"]) });
+		commitSent(h, 2, ["r", "read"]);
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "r", input: {} })).toBeUndefined();
 	});
 
 	test("every: a commit licenses one action of its message, and the rest are told so", () => {
 		const h = install({});
-		h.call("message_end", { message: commitMsg(3, ["a", "read"], ["b", "bash"], ["c", "edit"]) });
+		commitSent(h, 3, ["a", "read"], ["b", "bash"], ["c", "edit"]);
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "a", input: {} })).toBeUndefined();
 		expect(h.call("tool_call", { toolName: "bash", toolCallId: "b", input: {} })).toEqual({
 			block: true,
@@ -614,7 +801,7 @@ describe("installPaperMode: commit enforcement", () => {
 
 	test("K=1: behaves as every, one action per commit", () => {
 		const h = install({ requireCommit: "1" });
-		h.call("message_end", { message: commitMsg(3, ["a", "read"], ["b", "bash"]) });
+		commitSent(h, 3, ["a", "read"], ["b", "bash"]);
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "a", input: {} })).toBeUndefined();
 		expect(h.call("tool_call", { toolName: "bash", toolCallId: "b", input: {} })).toMatchObject({
 			block: true,
@@ -630,7 +817,7 @@ describe("installPaperMode: commit enforcement", () => {
 
 	test("K=2: a commit licenses one action of its message, as every does", () => {
 		const h = install({ requireCommit: "2" });
-		h.call("message_end", { message: commitMsg(3, ["a", "read"], ["b", "bash"], ["c", "edit"]) });
+		commitSent(h, 3, ["a", "read"], ["b", "bash"], ["c", "edit"]);
 		expect(h.call("tool_call", { toolName: "read", toolCallId: "a", input: {} })).toBeUndefined();
 		for (const [toolCallId, toolName] of [
 			["b", "bash"],
@@ -660,7 +847,7 @@ describe("installPaperMode: commit enforcement", () => {
 		const h = install({});
 		// pi rejects a call before execution — missing arguments, say — and fires no tool_result.
 		h.call("message_end", { message: commitMsg(3, ["r", "read"]) });
-		h.call("message_end", { message: commitMsg(3, ["r2", "read"]) });
+		commitSent(h, 3, ["r2", "read"]);
 		expect(h.call("tool_call", { toolName: "read2", toolCallId: "r2" })).toMatchObject({
 			block: true,
 			reason: PAPER_COMMIT_HELD_REASON,
@@ -754,6 +941,7 @@ describe("installPaperMode: a model that omits state_commit", () => {
 		const land = (id: string, name: string, text: string) => {
 			held.push({ ...toolRes(id, text), toolName: name });
 			h.call("tool_result", { toolName: name, toolCallId: id, isError: false, content: [{ type: "text", text }] });
+			h.call("tool_execution_end", { toolName: name, toolCallId: id, isError: false });
 			if (name === "state_commit") {
 				version += 1;
 				h.sigma.current = commitResult(version);

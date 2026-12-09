@@ -34,9 +34,9 @@ export declare const PAPER_COMMIT_HELD_REASON: string;
  */
 export declare const PAPER_COMMIT_STALE_REASON: string;
 /** A message's state_commit licenses one action; the actions after it are refused with this. */
-export declare const PAPER_COMMIT_LICENSE_REASON = "this action was refused: a state_commit licenses one action. Send it in its own message with a state_commit.";
+export declare const PAPER_COMMIT_LICENSE_REASON = "this action was refused: a state_commit licenses one action. Send it in its own message, after a state_commit.";
 /** Restated after the projected window, where a long tail of tool output buries the system prompt. */
-export declare const PAPER_COMMIT_REMINDER: string;
+export declare const PAPER_COMMIT_REMINDER = "Each message: state_commit first, then one action (state_get excepted); anything else is discarded.";
 /** `paper` for unset, empty or `paper`, `boundary` for `boundary`, otherwise the refusal. */
 export declare function stateModeSetting(raw: string | undefined): StateMode | StateWindowOff;
 /** Paper configuration, or the condition that refused it. The kill switch and cycle parsing are the boundary mode's. */
@@ -67,15 +67,17 @@ export interface PaperDeps extends Pick<BoundaryDeps, "sigma" | "now" | "log"> {
  * Registers the paper-mode handlers: the contract on `before_agent_start`, the projection on
  * `context`, and, unless `requireCommit` is `off`, the commit requirement on `tool_call`, driven by
  * the tool calls of each finalized assistant message (`message_end`) and by what pi reports for
- * each `state_commit` (`tool_result`).
+ * each `state_commit` (`tool_result`, `tool_execution_end`).
  *
- * The gate holds an action when Σ is not proven current: a commit pi refused, or one whose result
- * never arrived, holds every later action until a commit succeeds; a commit naming a version older
- * than Σ holds its own action, since the store's version only moves forward. It never holds a
- * commit that may land. In parallel execution it cannot hold the sibling of a message's own commit
- * beyond the one action that commit licenses: pi preflights the whole batch before executing any of
- * it, so that commit's outcome is unknown at `tool_call` time. A call another tool issued
- * (codemode) takes its parent's admission.
+ * The gate holds an action when Σ is not proven current: a commit that ended without landing, or
+ * one whose result never arrived, holds every later action until a commit succeeds; a commit naming
+ * a version older than Σ holds its own action, since the store's version only moves forward. It
+ * never holds a commit that may land. pi preflights a message's calls in order and ends a call it
+ * rejects or another extension blocks before preflighting the next; the entrypoint registers
+ * `state_commit` as sequential in paper mode, so a commit that runs has ended too. An action placed
+ * after a commit is therefore gated on how that commit ended. An action placed before its commit is
+ * admitted on the license unless an earlier hold applies. A call another tool issued (codemode)
+ * takes its parent's admission.
  */
 export declare function installPaperMode(pi: BoundaryAPI, config: PaperConfig, deps?: PaperDeps): void;
 export {};

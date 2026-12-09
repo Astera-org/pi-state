@@ -14,13 +14,13 @@ export const PAPER_CONTRACT = "You are an execution agent working from a persist
     "Everything else has been discarded.\n\n" +
     "Persist everything you will need later (plans, findings, progress, file paths, decisions) with state_commit; nothing else survives. " +
     "state_commit merges a patch onto Σ; a null value deletes a key. Pass the version shown in Σ.\n\n" +
-    "Call state_commit in the same message as each action. A message carries one action besides " +
-    "state_get, and a state_commit licenses only that one, so put each action in its own message.";
+    "Each message is a state_commit followed by one action (state_get is exempt). A state_commit " +
+    "licenses only the one action after it, so put each action in its own message, after its state_commit.";
 export const PAPER_COMMIT_REQUIRED_REASON = "this action was refused: every action needs a state_commit in the same message. " +
-    "Call state_commit with the version shown in Σ, then repeat this action.";
+    "Send state_commit with the version shown in Σ first, then this action.";
 /** A state_commit pi refused holds the action until one succeeds. */
 export const PAPER_COMMIT_HELD_REASON = "this action did not run: the last state_commit was refused. " +
-    "Commit at the version state_get reports, then repeat this action.";
+    "Send state_commit at the version state_get reports first, then this action.";
 /**
  * The message's own state_commit names a version older than the newest commit proven here. The
  * store's version only moves forward, so that commit cannot land. A commit naming a version at or
@@ -28,12 +28,11 @@ export const PAPER_COMMIT_HELD_REASON = "this action did not run: the last state
  * knows.
  */
 export const PAPER_COMMIT_STALE_REASON = "this action did not run: its state_commit names a version older than Σ. " +
-    "Commit at the version state_get reports, then repeat this action.";
+    "Send state_commit at the version state_get reports first, then this action.";
 /** A message's state_commit licenses one action; the actions after it are refused with this. */
-export const PAPER_COMMIT_LICENSE_REASON = "this action was refused: a state_commit licenses one action. Send it in its own message with a state_commit.";
+export const PAPER_COMMIT_LICENSE_REASON = "this action was refused: a state_commit licenses one action. Send it in its own message, after a state_commit.";
 /** Restated after the projected window, where a long tail of tool output buries the system prompt. */
-export const PAPER_COMMIT_REMINDER = "Put one action in a message, with a state_commit in that same message (state_get excepted); " +
-    "anything else is discarded.";
+export const PAPER_COMMIT_REMINDER = "Each message: state_commit first, then one action (state_get excepted); anything else is discarded.";
 /** Refused cycles the projection keeps after the newest cycle that produced real output. */
 const REFUSED_CYCLES_KEPT = DEFAULT_TOOL_CYCLES;
 const POSITIVE_INTEGER = /^[1-9][0-9]*$/;
@@ -157,56 +156,42 @@ function toolCallNames(message) {
         .map((b) => b.name);
     return names.length === 0 ? null : names;
 }
-/**
- * The version a message's state_commit names in its arguments, or null when it names none this
- * module can read. An unreadable version holds nothing back: the gate then goes on presence.
- */
-function committedVersion(message) {
-    if (!Array.isArray(message.content))
-        return null;
-    for (const block of message.content) {
+const NO_CALLS = { order: [], commits: [], versions: new Map() };
+function callsOf(content) {
+    const calls = { order: [], commits: [], versions: new Map() };
+    for (const block of content) {
         if (block === null || typeof block !== "object")
             continue;
         const b = block;
-        if (b.type !== "toolCall" || !isStateCommitToolName(b.name))
+        if (b.type !== "toolCall" || typeof b.id !== "string" || b.id === "")
             continue;
+        calls.order.push(b.id);
+        if (!isStateCommitToolName(b.name))
+            continue;
+        calls.commits.push(b.id);
         const args = b.arguments;
-        if (args === null || typeof args !== "object" || Array.isArray(args))
-            return null;
-        const version = args.version;
-        return typeof version === "number" && Number.isFinite(version) ? version : null;
+        const version = args !== null && typeof args === "object" && !Array.isArray(args)
+            ? args.version
+            : undefined;
+        calls.versions.set(b.id, typeof version === "number" && Number.isFinite(version) ? version : null);
     }
-    return null;
-}
-/** The ids of a message's state_commit calls, as pi numbered them. */
-function commitCallIds(message) {
-    if (!Array.isArray(message.content))
-        return [];
-    const ids = [];
-    for (const block of message.content) {
-        if (block === null || typeof block !== "object")
-            continue;
-        const b = block;
-        if (b.type !== "toolCall" || !isStateCommitToolName(b.name))
-            continue;
-        if (typeof b.id === "string" && b.id !== "")
-            ids.push(b.id);
-    }
-    return ids;
+    return calls;
 }
 /**
  * Registers the paper-mode handlers: the contract on `before_agent_start`, the projection on
  * `context`, and, unless `requireCommit` is `off`, the commit requirement on `tool_call`, driven by
  * the tool calls of each finalized assistant message (`message_end`) and by what pi reports for
- * each `state_commit` (`tool_result`).
+ * each `state_commit` (`tool_result`, `tool_execution_end`).
  *
- * The gate holds an action when Σ is not proven current: a commit pi refused, or one whose result
- * never arrived, holds every later action until a commit succeeds; a commit naming a version older
- * than Σ holds its own action, since the store's version only moves forward. It never holds a
- * commit that may land. In parallel execution it cannot hold the sibling of a message's own commit
- * beyond the one action that commit licenses: pi preflights the whole batch before executing any of
- * it, so that commit's outcome is unknown at `tool_call` time. A call another tool issued
- * (codemode) takes its parent's admission.
+ * The gate holds an action when Σ is not proven current: a commit that ended without landing, or
+ * one whose result never arrived, holds every later action until a commit succeeds; a commit naming
+ * a version older than Σ holds its own action, since the store's version only moves forward. It
+ * never holds a commit that may land. pi preflights a message's calls in order and ends a call it
+ * rejects or another extension blocks before preflighting the next; the entrypoint registers
+ * `state_commit` as sequential in paper mode, so a commit that runs has ended too. An action placed
+ * after a commit is therefore gated on how that commit ended. An action placed before its commit is
+ * admitted on the license unless an earlier hold applies. A call another tool issued (codemode)
+ * takes its parent's admission.
  */
 export function installPaperMode(pi, config, deps = {}) {
     const log = deps.log ?? ((message) => console.error(message));
@@ -220,18 +205,17 @@ export function installPaperMode(pi, config, deps = {}) {
     // Consecutive tool-call messages without a state_commit, and whether the latest one had one.
     let commitless = 0;
     let latestHasCommit = true;
-    // The version the latest message's state_commit names, and Σ's version when that message ended.
-    // The snapshot, not Σ as it stands now: sequential execution can land the message's own commit
-    // before the action's preflight runs.
-    let commitVersion = null;
+    // Σ's version when the latest message ended. The snapshot, not Σ as it stands now: sequential
+    // execution can land the message's own commit before the action's preflight runs.
     let committedAt = null;
-    // The outcome of the newest state_commit report. A refusal, and a commit whose result never
-    // arrives, hold actions until a commit succeeds.
+    // Whether Σ is unproven: set by a commit that ended without landing or never reported, cleared by
+    // a commit pi reports landed. Holds actions until then.
     let commitFailed = false;
-    // state_commit calls whose result has not arrived, by call id. pi runs a message's tools before
-    // the next message, so a call still listed there never reported: pi rejects a call before
-    // execution and fires no tool_result.
-    const pending = new Set();
+    // The latest tool-call message's calls, whether each state_commit that has ended landed, and the
+    // state_commit calls whose tool_result reported a failure, nested ones included.
+    let calls = NO_CALLS;
+    const ended = new Map();
+    const reportedFailed = new Set();
     // Whether an action of the latest message already took the license its own commit grants.
     let siblingAllowed = false;
     // A proven commit success no admitted action has spent yet.
@@ -259,10 +243,23 @@ export function installPaperMode(pi, config, deps = {}) {
         const e = event;
         if (!isStateCommitToolName(e.toolName))
             return undefined;
-        if (typeof e.toolCallId === "string")
-            pending.delete(e.toolCallId);
         commitFailed = e.isError !== false;
+        if (commitFailed && typeof e.toolCallId === "string")
+            reportedFailed.add(e.toolCallId);
         commitUnspent = !commitFailed && !siblingAllowed;
+        return undefined;
+    });
+    // pi ends every call with its final outcome, including one it rejects before execution or another
+    // extension blocks, which gets no tool_result, and one a later tool_result handler turned into an
+    // error: such a commit holds, nested or not. A failure its tool_result reported is not counted
+    // again, since a later commit's report may already have superseded it.
+    pi.on("tool_execution_end", (event) => {
+        const e = event;
+        if (!isStateCommitToolName(e.toolName) || typeof e.toolCallId !== "string")
+            return undefined;
+        if (e.isError !== false && !reportedFailed.has(e.toolCallId))
+            commitFailed = true;
+        ended.set(e.toolCallId, e.isError === false);
         return undefined;
     });
     pi.on("message_end", (event) => {
@@ -270,14 +267,15 @@ export function installPaperMode(pi, config, deps = {}) {
         const names = toolCallNames(message);
         if (names === null || names.every(isStateGetToolName))
             return undefined;
-        if (pending.size > 0)
+        // The previous message's last commit did not land: hold until one does.
+        const last = calls.commits.at(-1);
+        if (last !== undefined && ended.get(last) !== true)
             commitFailed = true;
-        pending.clear();
+        calls = callsOf(message.content);
+        ended.clear();
+        reportedFailed.clear();
         latestHasCommit = names.some(isStateCommitToolName);
-        for (const id of latestHasCommit ? commitCallIds(message) : [])
-            pending.add(id);
         siblingAllowed = false;
-        commitVersion = latestHasCommit ? committedVersion(message) : null;
         committedAt = latestHasCommit ? knownVersion() : null;
         if (latestHasCommit)
             commitUnspent = false;
@@ -297,9 +295,16 @@ export function installPaperMode(pi, config, deps = {}) {
         };
         // `1` is `every`: one action per proven commit.
         const strict = requireCommit === "every" || requireCommit === 1;
-        // Both holds run before the K tolerance: K relaxes how often a commit is due, never what a
-        // commit that cannot land, or one that was refused, means for the action behind it.
-        if (commitVersion !== null && committedAt !== null && commitVersion < committedAt) {
+        // The nearest commit before this action, else the first after it: the version the action goes on.
+        const at = typeof e.toolCallId === "string" ? calls.order.indexOf(e.toolCallId) : -1;
+        const prior = calls.commits.filter((k) => calls.order.indexOf(k) < at).at(-1);
+        const own = prior ?? calls.commits.find((k) => calls.order.indexOf(k) > at);
+        const commitVersion = own === undefined ? null : (calls.versions.get(own) ?? null);
+        // The holds run before the K tolerance: K relaxes how often a commit is due, never what a
+        // commit that cannot land, or one that was refused, means for the action behind it. A commit
+        // that landed before the action is current whatever version it named.
+        const landed = prior !== undefined && ended.get(prior) === true;
+        if (!landed && commitVersion !== null && committedAt !== null && commitVersion < committedAt) {
             return block(PAPER_COMMIT_STALE_REASON);
         }
         if (commitFailed)

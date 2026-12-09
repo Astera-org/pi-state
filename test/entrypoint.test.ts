@@ -345,6 +345,22 @@ describe("PI_STATE_MODE", () => {
 		expect(events).not.toContain("turn_end");
 	});
 
+	test("state_commit runs sequentially only when paper mode's commit gate is installed", async () => {
+		const paper = fakePi();
+		await installPiState(paper, { schemaPath, statePath, env: { PI_STATE_MODE: "paper" } });
+		expect(paper.tools.get("state_commit")!.executionMode).toBe("sequential");
+		expect(paper.tools.get("state_get")!.executionMode).toBeUndefined();
+		for (const env of [
+			{ PI_STATE_MODE: "boundary" },
+			{ PI_STATE_MODE: "paper", PI_STATE_LOOP: "off" },
+			{ PI_STATE_MODE: "paper", PI_STATE_REQUIRE_COMMIT: "off" },
+		]) {
+			const pi = fakePi();
+			await installPiState(pi, { schemaPath, statePath, env, log: () => {} });
+			expect(pi.tools.get("state_commit")!.executionMode, JSON.stringify(env)).toBeUndefined();
+		}
+	});
+
 	test("paper installs on a pi without replaceTranscript", async () => {
 		const pi = fakePi({ replaceTranscript: undefined });
 		await installPiState(pi, { schemaPath, statePath, env: { PI_STATE_MODE: "paper" } });

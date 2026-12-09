@@ -217,45 +217,50 @@ written relative to the working directory.
   them is not real either, whether or not anything was refused.
   The system prompt gets a contract appended (`before_agent_start`): earlier turns are not shown,
   persist everything needed with
-  `state_commit`, and call `state_commit` in the same message as each action.
+  `state_commit`, and send each action in its own message, after a `state_commit`.
   `replaceTranscript` is not used, so `pi` does not need it in this mode.
 
-  `PI_STATE_REQUIRE_COMMIT` sets how the contract is enforced. `tool_result` is the only proof of a
-  commit: `isError` false proves it, and a report that never arrives — pi rejects a call before
-  execution and fires nothing — counts as refused. An action is admitted on one of these, or on the
-  message carrying its own `state_commit`:
+  `PI_STATE_REQUIRE_COMMIT` sets how the contract is enforced. pi's reports are the only proof of a
+  commit: `isError` false on `tool_result` and `tool_execution_end` proves it. pi fires
+  `tool_execution_end`, and no `tool_result`, for a call it rejects before execution or another
+  extension blocks; a commit that never ends counts as refused. An action is admitted on one of
+  these, or on the message carrying its own `state_commit`:
 
-  - a `state_commit` pi refused holds every later action until one lands;
+  - a `state_commit` that ended without landing holds every later action until one lands, and so
+    does a message whose last commit never ended;
   - a `state_commit` naming a version older than Σ holds its own action: the store's version only
     moves forward, so that commit cannot land. The version is compared against Σ as it stood when
-    the message ended, so a commit that lands before its sibling is preflighted does not turn that
-    sibling stale. A commit naming a version at or above Σ is admitted — an independent write can
-    have moved the store there, and only the store knows — and is held by the rule above if it is
-    refused;
+    the message ended. A commit naming a version at or above Σ is admitted — an independent write
+    can have moved the store there, and only the store knows — and is held by the rule above if it
+    is refused. A commit that landed before its action is preflighted is never stale;
   - a commit licenses one action: whichever action of its message is preflighted first, or — made
     alone — the action that follows, so an action blocked for want of a commit runs when it is
     repeated after a commit lands. This limit runs before K's tolerance, so K never lets one commit
     cover two actions; K only spends the license it tolerates an action with, and `1` is `every`.
 
-  **The sibling of a message's own commit is admitted on the message carrying it, not on that
-  commit's outcome.** pi preflights the whole batch before executing any of it, so in parallel
-  execution no commit outcome is known at the gate and a commit refused for any reason does not
-  retract the action beside it. Sequential execution preflights each call only after the one before
-  it has run, so a sibling behind a commit that ran and was refused is held; a sibling is still
-  admitted when the action comes first in the message, or when the commit was rejected before
-  execution and reported nothing. What follows a refused commit is held either way.
+  pi preflights a message's calls in order, and `state_commit` is registered with
+  `executionMode: "sequential"` while this gate is installed, so pi runs a message carrying one a
+  call at a time. A commit that ends without landing — pi rejected it, another extension blocked
+  it, or pi refused it, nested or not — holds every action after it. An action placed after a
+  commit that landed is not held by an earlier refusal, and that commit's version is not checked
+  against Σ; the one-action limit still applies. **An action placed before its commit is not gated
+  on that commit's outcome**, which is unknown when the action is preflighted: it is admitted on the
+  license unless an earlier hold applies. An MCP-served `state_commit` is not registered here, so pi runs it in parallel
+  unless another call in its message is sequential; an action after such a commit that reached
+  execution is admitted on the license unless an earlier hold applies.
 
   A call another tool issued (codemode and others) takes its parent's admission and spends no
   license. `state_get` is never blocked, and a message containing only `state_get` calls does not
   count toward K.
 
   The reasons name the hold: `this action was refused: every action needs a state_commit in the
-  same message. Call state_commit with the version shown in Σ, then repeat this action.`;
-  `this action was refused: a state_commit licenses one action. Send it in its own message with a
+  same message. Send state_commit with the version shown in Σ first, then this action.`;
+  `this action was refused: a state_commit licenses one action. Send it in its own message, after a
   state_commit.`, for an action behind the one its message's commit licensed; `this action did not
-  run: the last state_commit was refused. Commit at the version state_get reports, then repeat this
-  action.`; or `this action did not run: its state_commit names a version older than Σ. Commit at
-  the version state_get reports, then repeat this action.` Which calls are blocked:
+  run: the last state_commit was refused. Send state_commit at the version state_get reports first,
+  then this action.`; or `this action did not run: its state_commit names a version older than Σ.
+  Send state_commit at the version state_get reports first, then this action.` Which calls are
+  blocked:
 
   - `every`: every call that holds;
   - `off`: never blocked;

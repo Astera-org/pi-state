@@ -52,6 +52,8 @@ export interface PiToolDefinition {
 	label: string;
 	description: string;
 	parameters: unknown;
+	/** pi runs every call of a message holding a sequential tool one at a time. */
+	executionMode?: "sequential";
 	execute(
 		toolCallId: string,
 		params: unknown,
@@ -135,13 +137,22 @@ function stateGetTool(schema: Schema, locate: (ctx: unknown) => Promise<string>)
 	};
 }
 
-function stateCommitTool(schema: Schema, locate: (ctx: unknown) => Promise<string>): PiToolDefinition {
+/**
+ * `sequential` makes pi run a message carrying a state_commit one call at a time, so the commit's
+ * result reaches paper mode's gate before the action after it is preflighted.
+ */
+function stateCommitTool(
+	schema: Schema,
+	locate: (ctx: unknown) => Promise<string>,
+	sequential: boolean,
+): PiToolDefinition {
 	return {
 		name: "state_commit",
 		label: "state_commit",
 		description:
 			"Commit a patch to your durable working state (Σ). A null value at a key deletes it. Requires the version you last read (0 if you have none yet) as a compare-and-set token: a commit decided against an older version is refused.",
 		parameters: stateCommitInputSchema(schema),
+		...(sequential ? { executionMode: "sequential" as const } : {}),
 		execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
 			const args = (params ?? {}) as { patch?: unknown; version?: unknown };
 			if (args.version === undefined || args.version === null) {
@@ -188,17 +199,18 @@ export async function installPiState(pi: PiExtensionAPI, opts: PiStateOptions = 
 	// Install-time resolution: before a session starts, only the env var is available.
 	applyAutoMaxStateBytes(schema, declaredMaxStateBytes, contextWindowTokensFromEnv(env), log);
 
+	const paper = mode === "paper" ? paperSetting(paperOptionsFromEnv(env)) : null;
+	const gated = paper !== null && !("condition" in paper) && paper.requireCommit !== "off";
 	pi.registerTool(stateGetTool(schema, locate));
-	pi.registerTool(stateCommitTool(schema, locate));
+	pi.registerTool(stateCommitTool(schema, locate, gated));
 
 	// Registered before the boundary: both are `tool_result` handlers run in registration
 	// order, and the cache must observe a result before the boundary reads Σ (see
 	// stateboundary.ts's `installStateBoundary`).
 	installStateCommitCache(pi);
-	if (mode === "paper") {
-		const setting = paperSetting(paperOptionsFromEnv(env));
-		if ("condition" in setting) log(stateBoundaryNotInstalled(setting));
-		else installPaperMode(pi, setting, { log });
+	if (paper !== null) {
+		if ("condition" in paper) log(stateBoundaryNotInstalled(paper));
+		else installPaperMode(pi, paper, { log });
 	} else if (typeof mode === "object") {
 		log(stateBoundaryNotInstalled(mode));
 	} else {

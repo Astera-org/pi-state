@@ -12,6 +12,8 @@ export interface PiToolDefinition {
     label: string;
     description: string;
     parameters: unknown;
+    /** pi runs every call of a message holding a sequential tool one at a time. */
+    executionMode?: "sequential";
     execute(toolCallId: string, params: unknown, signal?: AbortSignal, onUpdate?: unknown, ctx?: unknown): Promise<PiToolResult>;
 }
 export interface PiExtensionAPI extends BoundaryAPI {
