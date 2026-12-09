@@ -5,6 +5,30 @@ this extension replaces the context with the newest user turn, durable JSON stat
 `Σ`), and the result of the last tool call. Each assistant reply is one step: a state patch,
 merged into Σ before the reply's one tool call runs.
 
+## Status
+
+Abandoned. On `astera/qwen4-35b-a3b` (xhigh), pi-state is less accurate than `pi` with
+compaction on every `bench/` task and reproduces none of the claims in
+[docs/paper.md](docs/paper.md). Full tables: [bench/results.md](bench/results.md).
+
+| Task | pi-state | compaction |
+| --- | --- | --- |
+| warehouse accuracy, T = 10 / 25 / 50 / 100 / 200 | 0.60 / 0.32 / 0.16 / 0.09 / 0.06 | 1.00 / 1.00 / 1.00 / 1.00 / 0.89 |
+| warehouse total tokens, T = 200 | 181,632 | 1,773,411 |
+| warehouse mean prompt chars, T = 10–200 | 876–935 | 1,639–17,682 |
+| warehouse output tokens, T = 200 | 74,851 | 9,976 |
+| bugfix | 5 of 20 modules fixed, 500-call limit, 12m31s | 20 of 20, 66 calls, 1m13s |
+| transcript | failed, 60 calls | succeeded, 75 calls |
+
+Causes:
+
+- 32–36% of warehouse replies and 95–97% of bugfix and transcript replies carry no
+  `state_patch` block. A missing block is `{}`, so Σ misses those steps.
+- There is no O_0: every prompt repeats event #1 next to Σ.
+
+Open: carry the patch in a `step` tool with a required `state_patch` argument (the paper's
+single-object output) or reject a reply without a patch; pass O_0 apart from P.
+
 ## Background
 
 - Paper: [SKILL.state: Scalable Long-Horizon Agent Skills](https://arxiv.org/html/2608.26263)
