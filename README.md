@@ -1,8 +1,8 @@
 # pi-state
 
-State compression for [`pi`](https://github.com/earendil-works/pi). After a turn accepts
-a `state_commit`, this extension replaces the transcript with durable JSON state
-(Sigma, `Σ`), the newest user turn, and trailing tool cycles.
+State compression for [`pi`](https://github.com/earendil-works/pi). On every model call,
+this extension replaces the context with durable JSON state (Sigma, `Σ`), the newest user
+turn, and trailing tool cycles.
 
 ## Background
 
@@ -24,24 +24,13 @@ project-local installation, or `pi -e git:github.com/Astera-org/pi-state` for on
 The extension uses a schema, a state file under pi's agent directory, and two local tools:
 `state_get` and `state_commit`.
 
-`pi-state` requires the `pi.replaceTranscript` extension API. Install `pi`:
+Install `pi`:
 
 ```bash
 curl -fsSL https://pi.dev/install.sh | sh
 # or
 npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 ```
-
-The version number does not indicate whether a build has `replaceTranscript`:
-`@earendil-works/pi-coding-agent@0.87.1` on npm does not include it. Check a `pi` install
-with:
-
-```bash
-grep -rl replaceTranscript "$(dirname "$(readlink -f "$(which pi)")")"
-```
-
-If nothing matches, use a build with `replaceTranscript`; `pi-state` refuses to install
-without it (see "Installation failures" below).
 
 Run `pi` in a project. The extension uses the built-in schema unless a schema file
 is found (see "Configure"). Call `state_get` to check registration: its result includes
@@ -56,9 +45,8 @@ Then have it call `state_commit` with `version: 0` and a patch, e.g.
 document at `version: 1`.
 
 To confirm the prompt is bounded, watch per-request token usage in `--mode json` (the
-`usage` field on `message_update`/`message_end`): before any `state_commit`, input tokens
-grow with the conversation; after one is accepted, later turns' usage no longer grows
-with conversation length.
+`usage` field on `message_update`/`message_end`): input tokens do not grow with
+conversation length.
 
 To smoke-test a local checkout of `pi-state` without installing it first, point `-e`
 straight at the built entrypoint: `pi -e /path/to/pi-state/dist/entrypoint/index.js`.
@@ -112,10 +100,9 @@ fails installation:
 
 The agent calls `state_get`/`state_commit` to read and update Σ, and on every model
 call `pi-state` builds the prompt as `[Σ, the newest user turn, the last few trailing
-tool cycles]` (see `src/entrypoint` and `src/stateboundary` below). With
-`PI_STATE_MODE=boundary`, it instead replaces `pi`'s transcript with that list after any
-turn that commits at least one patch. No environment variables are required;
-see **Environment variables** under `src/entrypoint` to tune or disable it.
+tool cycles]` (see `src/entrypoint` and `src/stateboundary` below). No environment
+variables are required; see **Environment variables** under `src/entrypoint` to tune or
+disable it.
 
 ## `src/agentstate`
 
@@ -171,8 +158,8 @@ The pi extension. `installPiState` (the module's default export, loaded via
   (`src/entrypoint/patchschema.ts`): one property per declared key, each unioned with
   `null` (a null value is how a patch deletes a key), and `additionalProperties: false`
   for the closed key set;
-- installs the mode selected by `PI_STATE_MODE` (`src/stateboundary`'s `installPaperMode`,
-  or `installStateBoundary` for `boundary`), configured from the environment variables below.
+- installs paper mode (`src/stateboundary`'s `installPaperMode`), configured from the
+  environment variables below.
 
 **File layout.** Files under `<agent dir>/pi-state/`:
 
@@ -189,38 +176,33 @@ written relative to the working directory.
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `PI_STATE_LOOP` | the state loop's on/off switch. Kill-switch semantics: unset or a recognized affirmative (`1`/`true`/`yes`/`on`) leaves it **on**; a recognized negative (`0`/`false`/`no`/`off`) turns it off; anything else is unrecognized and also refuses (fail closed) | **on** |
-| `PI_STATE_WINDOW_CYCLES` | N, the number of trailing tool cycles kept alongside Σ (0–20) | `1`; `4` in `boundary` mode |
+| `PI_STATE_WINDOW_CYCLES` | N, the number of trailing tool cycles kept alongside Σ (0–20) | `1` |
 | `PI_CODING_AGENT_DIR` | pi's agent directory; the per-project schema and per-session state files above live in its `pi-state/` subdirectory | `~/.pi/agent` |
-| `PI_STATE_MODE` | `paper` or `boundary` (see "Modes" below). Any other value refuses installation (logged; tools stay registered) | `paper` |
-| `PI_STATE_REQUIRE_COMMIT` | `paper` mode only: `every`, `off`, or a positive integer K (see "Modes"). Any other value refuses installation | `every` |
+| `PI_STATE_REQUIRE_COMMIT` | `every`, `off`, or a positive integer K (see "Paper mode" below). Any other value refuses installation (logged; tools stay registered) | `every` |
 | `PI_STATE_CONTEXT_WINDOW_TOKENS` | a manual stopgap for auto sizing (below): the active model's context window, in tokens, on a `pi` this entrypoint cannot otherwise learn it from | unset |
 
-**Modes.** `PI_STATE_MODE` selects how Σ reaches the prompt.
+**Paper mode.** On every model call, the `context` event returns `[Σ message, newest user
+message, last N complete tool cycles]`, whether or not a commit happened this turn. No Σ
+yet shows `{}` at version 0. `N=0` keeps Σ and the user message only. A trailing window
+that cannot be paired falls back to Σ and the user message. The system prompt gets a
+contract appended (`before_agent_start`): earlier turns are not shown, persist everything
+needed with `state_commit`, and call `state_commit` in the same message as each action.
+`pi`'s transcript is not modified.
 
-- `boundary` (opt-in): after a turn that accepted a `state_commit`, replaces the
-  transcript with `[Σ, newest user message, last N cycles]` via `replaceTranscript`.
-- `paper` (default): on every model call, the `context` event returns `[Σ message, newest user
-  message, last N complete tool cycles]`, whether or not a commit happened this turn. No
-  Σ yet shows `{}` at version 0. `N=0` keeps Σ and the user message only. A trailing
-  window that cannot be paired falls back to Σ and the user message. The system prompt
-  gets a contract appended (`before_agent_start`): earlier turns are not shown, persist
-  everything needed with `state_commit`, and call `state_commit` in the same message as
-  each action. `replaceTranscript` is not used, so `pi` does not need it in this mode.
+`PI_STATE_REQUIRE_COMMIT` sets how the contract is enforced. A non-`state_commit` tool
+call from an assistant message with no `state_commit` call is blocked with the reason
+`include a state_commit call in the same message as this action`:
 
-  `PI_STATE_REQUIRE_COMMIT` sets how the contract is enforced. A non-`state_commit` tool
-  call from an assistant message with no `state_commit` call is blocked with the reason
-  `include a state_commit call in the same message as this action`:
-  - `every`: every such message is blocked;
-  - `off`: never blocked;
-  - K: blocked once K consecutive tool-call messages have had no `state_commit` (the
-    count includes the current message and resets on a message with a commit or a new
-    prompt; `1` is equivalent to `every`).
+- `every`: every such message is blocked;
+- `off`: never blocked;
+- K: blocked once K consecutive tool-call messages have had no `state_commit` (the
+  count includes the current message and resets on a message with a commit or a new
+  prompt; `1` is equivalent to `every`).
 
-  `state_get` calls are never blocked, and a message containing only `state_get` calls
-  does not count toward K.
+`state_get` calls are never blocked, and a message containing only `state_get` calls
+does not count toward K.
 
-  Run it: `pi -e dist/entrypoint/index.js`. For boundary mode:
-  `PI_STATE_MODE=boundary pi -e dist/entrypoint/index.js`.
+Run it: `pi -e dist/entrypoint/index.js`.
 
 **Auto sizing.** A schema that declares no `maxStateBytes` is sized as a percentage of
 the model's context window: `autoMaxStateBytesPercent` (1-100, default 50) percent of the
@@ -237,11 +219,10 @@ the first of these sources that answers:
 An explicit `maxStateBytes` in the schema file always takes precedence over auto sizing.
 If neither source resolves, the cap is `DEFAULT_MAX_STATE_BYTES` (4096).
 
-**Installation failures.** In `boundary` mode, `installPiState` checks `replaceTranscript`
-before schema lookup and throws if it is absent; `paper` mode does not check. Unreadable
-or invalid schema files and a missing explicit `schemaPath` also throw. Missing default schema files use the lookup fallback.
-A disabled or invalid kill switch, malformed cycle count, or invalid `PI_STATE_MODE` or
-`PI_STATE_REQUIRE_COMMIT` logs to stderr and skips the mode's handlers.
+**Installation failures.** Unreadable or invalid schema files and a missing explicit
+`schemaPath` throw. Missing default schema files use the lookup fallback. A disabled or
+invalid kill switch, malformed cycle count, or invalid `PI_STATE_REQUIRE_COMMIT` logs to
+stderr and skips paper mode's handlers.
 
 **Known limitation: number precision.** `pi` coerces tool arguments before `execute`.
 The patch arrives as parsed JS values; numbers are stored as `String(n)` and may have

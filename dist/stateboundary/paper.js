@@ -1,16 +1,13 @@
 /**
  * Paper mode: the prompt is rebuilt on every model call as [Σ, newest user turn, last N
- * complete tool cycles], and every action must arrive with a `state_commit`; `state_get` is exempt. Nothing
- * here calls `replaceTranscript`; pi's transcript is left as is and only the per-call
- * context is projected.
+ * complete tool cycles], and every action must arrive with a `state_commit`; `state_get` is exempt.
+ * pi's transcript is left as is and only the per-call context is projected.
  *
  * Paper terms: P is the system prompt (PAPER_CONTRACT appended), Σ_t is the Σ message,
  * O_t is the trailing cycles.
  */
 import { boundaryMessages } from "./stateboundary.js";
 import { isStateCommitToolName, isStateGetToolName, quoted, sigmaFromResult, stateCommitCache, stateWindowSetting, } from "./statewindow.js";
-/** Cycle depth used in paper mode when N is not configured. */
-const PAPER_DEFAULT_TOOL_CYCLES = 1;
 export const PAPER_CONTRACT = "You are an execution agent working from a persisted state. You do NOT see earlier turns: " +
     "each model call shows only your durable state Σ (the first message), the user's request, and the latest tool results. " +
     "Everything else has been discarded.\n\n" +
@@ -19,18 +16,6 @@ export const PAPER_CONTRACT = "You are an execution agent working from a persist
     "Call state_commit in the same message as each action (every other tool call except state_get).";
 export const PAPER_COMMIT_REQUIRED_REASON = "include a state_commit call in the same message as this action";
 const POSITIVE_INTEGER = /^[1-9][0-9]*$/;
-/** `paper` for unset, empty or `paper`, `boundary` for `boundary`, otherwise the refusal. */
-export function stateModeSetting(raw) {
-    if (raw === undefined || raw === "" || raw === "paper")
-        return "paper";
-    if (raw === "boundary")
-        return "boundary";
-    return {
-        condition: "state-mode",
-        fault: true,
-        reason: `mode=${quoted(raw)} is not one of boundary/paper`,
-    };
-}
 function parseRequireCommit(raw) {
     if (raw === undefined || raw === "")
         return "every";
@@ -41,13 +26,9 @@ function parseRequireCommit(raw) {
     const k = Number(raw);
     return Number.isSafeInteger(k) ? k : null;
 }
-/** Paper configuration, or the condition that refused it. The kill switch and cycle parsing are the boundary mode's. */
+/** Paper configuration, or the condition that refused it. */
 export function paperSetting(options) {
-    const window = stateWindowSetting({
-        enabled: true,
-        killSwitch: options.killSwitch,
-        cycles: options.cycles === undefined || options.cycles === "" ? String(PAPER_DEFAULT_TOOL_CYCLES) : options.cycles,
-    });
+    const window = stateWindowSetting(options);
     if ("condition" in window)
         return window;
     const requireCommit = parseRequireCommit(options.requireCommit);
@@ -60,7 +41,7 @@ export function paperSetting(options) {
     }
     return { cycles: window.cycles, requireCommit };
 }
-const EMPTY_SIGMA = { toolCallId: "", text: "", version: 0, versionText: "0", doc: "{}" };
+const EMPTY_SIGMA = { versionText: "0", doc: "{}" };
 /**
  * [Σ, newest user turn, last N complete cycles]. Σ is `{}` at version 0 before any commit.
  * When the trailing window is dropped (N=0, or it cannot be paired), the newest user

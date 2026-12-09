@@ -3,7 +3,7 @@
 	"private": true,
 	"version": "0.0.1",
 	"type": "module",
-	"description": "State compression for pi: bounds a coding agent's prompt by replacing its transcript each turn with a small durable JSON document (Sigma) instead of full history.",
+	"description": "State compression for pi: bounds a coding agent's prompt by projecting each model call's context as a small durable JSON document (Sigma), the newest user turn, and trailing tool cycles instead of full history.",
 	"engines": {
 		"node": ">=22.19.0"
 	},

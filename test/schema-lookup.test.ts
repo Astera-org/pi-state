@@ -28,8 +28,6 @@ function fakePi(): PiExtensionAPI & { tools: Map<string, PiToolDefinition> } {
 		tools,
 		on: () => {},
 		registerTool: (tool) => tools.set(tool.name, tool),
-		replaceTranscript: () => {},
-		appendEntry: () => {},
 	};
 }
 
@@ -118,14 +116,6 @@ describe("schema lookup chain", () => {
 	test("a malformed home file throws and does not fall back to the default", async () => {
 		await writeHomeSchema(JSON.stringify({ keys: { x: { type: "bogus" } } }));
 		await expect(resolve()).rejects.toThrow();
-	});
-
-	test("the replaceTranscript check still runs before any schema lookup", async () => {
-		await writeHomeSchema("{ not json");
-		const pi = { ...fakePi(), replaceTranscript: undefined };
-		await expect(installPiState(pi, { homeDir, env: { PI_STATE_MODE: "boundary" } })).rejects.toThrow(
-			/replaceTranscript/,
-		);
 	});
 });
 

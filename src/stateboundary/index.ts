@@ -1,45 +1,27 @@
-// Delivery of Σ. Boundary mode: at the end of a turn that accepted a commit, replaces pi's
-// transcript with [Σ, the newest user turn, N trailing tool cycles]. Paper mode (paper.ts):
-// projects that shape onto every model call.
+// Delivery of Σ (paper.ts): on every model call, projects [Σ, the newest user turn, N
+// trailing tool cycles] as the context.
 //
-// No environment reads: callers supply StateWindowOptions.
+// No environment reads: callers supply PaperOptions.
 
 export type { PairedCycle, PairingRefusal, PairingShape } from "./pairing.js";
 export { pairCycles } from "./pairing.js";
-export type { PaperConfig, PaperDeps, PaperOptions, RequireCommit, StateMode } from "./paper.js";
+export type { PaperConfig, PaperDeps, PaperOptions, RequireCommit } from "./paper.js";
 export {
 	installPaperMode,
 	PAPER_COMMIT_REQUIRED_REASON,
 	PAPER_CONTRACT,
 	paperMessages,
 	paperSetting,
-	stateModeSetting,
 } from "./paper.js";
-export type {
-	BoundaryAPI,
-	BoundaryDeps,
-	BoundaryPlan,
-	StateWindowConfig,
-	StateWindowOff,
-	StateWindowOptions,
-} from "./stateboundary.js";
-export {
-	boundaryMessages,
-	heldMessages,
-	installStateBoundary,
-	STATE_BOUNDARY_SOURCE,
-	segmentCycles,
-	sigmaMessage,
-	stateBoundaryNotInstalled,
-	writeBoundary,
-} from "./stateboundary.js";
+export type { BoundaryAPI, BoundaryPlan } from "./stateboundary.js";
+export { boundaryMessages, segmentCycles, sigmaMessage, stateBoundaryNotInstalled } from "./stateboundary.js";
 export type {
 	CachedStateCommit,
 	Sigma,
 	StateWindowCondition,
-	StateWindowEntryData,
-	StateWindowFailure,
-	StateWindowTally,
+	StateWindowConfig,
+	StateWindowOff,
+	StateWindowOptions,
 } from "./statewindow.js";
 export {
 	DEFAULT_TOOL_CYCLES,
@@ -50,13 +32,10 @@ export {
 	observeStateCommitResult,
 	parseToolCycles,
 	rawJsonMember,
-	recordStateWindowIntoTranscript,
 	resetStateCommitCache,
-	resolveStateWindow,
 	STATE_COMMIT_DOC_KEY,
 	STATE_COMMIT_TOOL_NAMES,
 	STATE_COMMIT_VERSION_KEY,
-	STATE_WINDOW_ENTRY_TYPE,
 	seedStateCommitCache,
 	seedStateCommitCacheFromEntries,
 	sigmaFromResult,

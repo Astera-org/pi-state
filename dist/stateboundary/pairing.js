@@ -3,8 +3,7 @@
  * each result must name a requested call, and all ids must be usable. Unmatched ids
  * cause provider 400 responses.
  *
- * stateboundary.ts adapts pi messages and renders refusal codes. Refusal text persisted
- * in transcripts is a stable format checked verbatim by external tooling.
+ * stateboundary.ts adapts pi messages and renders refusal codes.
  */
 /**
  * Segments messages into cycles with exactly one result per requested call id.

@@ -1,19 +1,13 @@
 /**
- * State-loop configuration, successful-commit caching, exact doc/version extraction,
- * preamble generation, and transcript records. stateboundary.ts delivers the result.
+ * State-loop configuration, successful-commit caching, exact doc/version extraction, and
+ * preamble generation. stateboundary.ts and paper.ts deliver the result.
  * Malformed configuration disables the mode. Success requires pi's isError=false.
- * `sproot-state-window` is a persisted record type used by transcript readers.
  */
 /**
  * Caller-supplied configuration. This module, stateboundary.ts, and pairing.ts read
  * no environment variables. Kill-switch and cycle-count parsing fail closed.
  */
 export interface StateWindowOptions {
-    /**
-     * Whether the bounded-prompt mode is turned on for this session. A caller that finds no
-     * configuration, or an unrecognized spelling, must resolve this to `false`.
-     */
-    enabled: boolean;
     /**
      * The operator kill switch in its raw spelling: unset/empty, a recognized affirmative
      * (`1`/`true`/`yes`/`on`, trimmed and case-folded), a recognized negative
@@ -28,11 +22,8 @@ export interface StateWindowOptions {
     cycles?: string;
 }
 /** The trailing tool-cycle depth used when N is not configured. Constant; Σ carries anything older. */
-export declare const DEFAULT_TOOL_CYCLES = 4;
-/**
- * Maximum trailing cycles. At roughly 500–2000 tokens per cycle, 20 cycles occupy
- * 10–40k tokens. Some external callers use the same write-boundary ceiling.
- */
+export declare const DEFAULT_TOOL_CYCLES = 1;
+/** Maximum trailing cycles. At roughly 500–2000 tokens per cycle, 20 cycles occupy 10–40k tokens. */
 export declare const MAX_TOOL_CYCLES = 20;
 /**
  * The names a `state_commit` tool result is accepted under: the local tool name registered by
@@ -49,8 +40,6 @@ export declare const STATE_COMMIT_TOOL_NAMES: readonly string[];
  */
 export declare const STATE_COMMIT_VERSION_KEY = "version";
 export declare const STATE_COMMIT_DOC_KEY = "doc";
-/** The custom entry type appended (pi.appendEntry) for every boundary record. Persisted format; do not rename. */
-export declare const STATE_WINDOW_ENTRY_TYPE = "sproot-state-window";
 /**
  * Preamble stating that earlier turns are absent and providing the next commit's CAS
  * version. The version is copied from the payload's exact bytes.
@@ -67,35 +56,26 @@ export interface StateWindowConfig {
  */
 export declare function parseToolCycles(raw: string | undefined): number | null;
 /** Which condition refused. */
-export type StateWindowCondition = "kill-switch" | "mode" | "cycles" | "state-mode" | "require-commit";
+export type StateWindowCondition = "kill-switch" | "cycles" | "require-commit";
 /** Why the state loop is off, when it is. */
 export interface StateWindowOff {
     condition: StateWindowCondition;
     /**
-     * False only for a recognized negative kill switch. Invalid switches, disabled mode,
-     * and invalid cycle counts are faults.
+     * False only for a recognized negative kill switch. Invalid switches, cycle counts,
+     * and commit requirements are faults.
      */
     fault: boolean;
     reason: string;
 }
 export declare function quoted(raw: string | undefined): string;
-/**
- * The mode's configuration, or the condition that turned it off. `resolveStateWindow` is
- * derived from this function.
- */
+/** The mode's configuration, or the condition that turned it off. */
 export declare function stateWindowSetting(options: StateWindowOptions): StateWindowConfig | StateWindowOff;
-/** The mode's configuration, or null when it is off (the default, kill-switched, or malformed). */
-export declare function resolveStateWindow(options: StateWindowOptions): StateWindowConfig | null;
 export declare function isStateCommitToolName(name: unknown): boolean;
 export declare function isStateGetToolName(name: unknown): boolean;
 /** A tool result's payload as text, from a string, an array of parts, or any other JSON value. */
 export declare function toolResultText(content: unknown): string;
 /** One finalized `state_commit` result that pi reported successful. */
 export interface CachedStateCommit {
-    /** The name it arrived under: one of STATE_COMMIT_TOOL_NAMES. */
-    toolName: string;
-    /** pi's id for the call it answered. */
-    toolCallId: string;
     /** The result's content as text, as pi held it. */
     text: string;
 }
@@ -162,71 +142,12 @@ export declare function rawJsonMember(text: string, key: string): string | null;
  *
  * The prompt receives exact doc/version bytes. JSON.parse rounds 9999999999999999 to
  * 10000000000000000; reserialization can exceed the measured canonical byte cap.
- * Numeric version is for StateWindowEntryData only; the prompt uses versionText.
  */
 export declare function sigmaFromResult(cached: CachedStateCommit | null): Sigma | null;
-/**
- * The entry appended for every boundary. Custom entries are not part of LLM context; the
- * record shows that a turn was bounded and what it dropped.
- */
-export interface StateWindowEntryData {
-    /** N as configured. */
-    cycles: number;
-    messagesBefore: number;
-    messagesAfter: number;
-    bytesBefore: number;
-    bytesAfter: number;
-    droppedMessages: number;
-    /** Complete tool cycles removed. */
-    droppedCycles: number;
-    /** Dropped message counts by their own role spelling. */
-    droppedRoles?: Record<string, number>;
-    /**
-     * How Σ reached the prompt. Only `rehomed` is written: a boundary is written from the cache
-     * and `stateboundary.ts` returns before recording when Σ is null. The other values are part
-     * of the persisted format and remain valid when reading existing transcripts.
-     *
-     *   in-window kept where it stood inside a surviving cycle.
-     *   absent    no `state_commit` result at all.
-     *   unproven  results arrived and none proved a commit (a refusal-only turn, or a result
-     *             shape this module cannot read); `absent` means the agent has not committed.
-     */
-    state: "in-window" | "rehomed" | "absent" | "unproven";
-    /** The version Σ proved it committed. Absent on `absent` and `unproven`. */
-    stateVersion?: number;
-}
-/**
- * Per-process cumulative totals on every success or refusal entry. Reset on restart;
- * not authoritative.
- */
-export interface StateWindowTally {
-    /** Boundary attempts since install. */
-    requests: number;
-    rewrites: number;
-    refusals: number;
-}
-type StateWindowEntry = StateWindowEntryData & StateWindowTally;
-/** Failure record for an enabled mode that could not produce a boundary. */
-export type StateWindowFailure = {
-    failed: true;
-    reason: string;
-} & StateWindowTally;
-/** Σ, ready for the prompt: the raw bytes plus the result that carried them. */
+/** Σ, ready for the prompt: the exact bytes of the committed version and document. */
 export interface Sigma {
-    toolCallId: string;
-    /** The cached result's exact text, from which `doc` and `version` were extracted. */
-    text: string;
-    /** For the transcript record only; the prompt gets versionText. */
-    version: number;
     versionText: string;
     doc: string;
 }
-/**
- * Persist one boundary record, or the failure marker, into the transcript under
- * STATE_WINDOW_ENTRY_TYPE. If `appendEntry` is missing or throws, only the record is lost.
- */
-export declare function recordStateWindowIntoTranscript(pi: {
-    appendEntry?: (customType: string, data?: unknown) => void;
-}, data: StateWindowEntry | StateWindowFailure, log?: (message: string) => void): void;
 export {};
 //# sourceMappingURL=statewindow.d.ts.map

@@ -8,7 +8,6 @@ import {
 	PAPER_CONTRACT,
 	paperMessages,
 	paperSetting,
-	stateModeSetting,
 } from "../src/stateboundary/paper.js";
 import { resetStateCommitCache, sigmaFromResult, stateWindowPreamble } from "../src/stateboundary/statewindow.js";
 
@@ -34,22 +33,18 @@ const conversation = (cycles: number) => {
 	return out;
 };
 
-const sigma = sigmaFromResult({
-	toolName: "state_commit",
-	toolCallId: "k1",
-	text: '{"ok":true,"version":3,"doc":{"step":3}}',
-});
+const committed = { text: '{"ok":true,"version":3,"doc":{"step":3}}' };
+const sigma = sigmaFromResult(committed);
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
-function install(options: Parameters<typeof paperSetting>[0] = {}, latest: typeof sigma = sigma) {
+function install(options: Parameters<typeof paperSetting>[0] = {}, latest: typeof committed | null = committed) {
 	const handlers = new Map<string, Handler>();
 	const logs: string[] = [];
 	const config = paperSetting(options);
 	if ("condition" in config) throw new Error(config.reason);
 	installPaperMode({ on: (event, handler) => handlers.set(event, handler) }, config, {
-		sigma: () =>
-			latest === null ? null : { toolName: "state_commit", toolCallId: latest.toolCallId, text: latest.text },
+		sigma: () => latest,
 		now: () => 7,
 		log: (m) => logs.push(m),
 	});
@@ -66,21 +61,6 @@ function toolCallOutcome(h: ReturnType<typeof install>, names: string[], target:
 }
 
 beforeEach(() => resetStateCommitCache());
-
-describe("stateModeSetting", () => {
-	test("unset, empty and paper select paper; boundary selects boundary", () => {
-		expect(stateModeSetting(undefined)).toBe("paper");
-		expect(stateModeSetting("")).toBe("paper");
-		expect(stateModeSetting("paper")).toBe("paper");
-		expect(stateModeSetting("boundary")).toBe("boundary");
-	});
-
-	test("any other spelling is refused as a fault", () => {
-		for (const bad of ["Paper", " paper", "papr", "1"]) {
-			expect(stateModeSetting(bad), bad).toMatchObject({ condition: "state-mode", fault: true });
-		}
-	});
-});
 
 describe("paperSetting", () => {
 	test("defaults to one trailing cycle and per-message commit enforcement", () => {
@@ -185,10 +165,6 @@ describe("installPaperMode: context", () => {
 		const out = h.context([user("go"), callsMsg(["a", "read"])]);
 		expect(h.roles(out)).toEqual(["user", "user"]);
 		expect(h.logs.length).toBe(1);
-	});
-
-	test("installs no turn_end handler", () => {
-		expect([...install().handlers.keys()]).not.toContain("turn_end");
 	});
 });
 

@@ -2,10 +2,11 @@
 // switch's asymmetry, the cycle depth grammar, Σ selection, the cache's session identity
 // handling, and byte-exact extraction of `doc`/`version` from a state_commit payload.
 //
-// Configuration cases build a `StateWindowOptions` object directly; `enabled` is a boolean.
+// Configuration cases build a `StateWindowOptions` object directly.
 
 import { describe, expect, test } from "vitest";
-import { STATE_BOUNDARY_SOURCE, sigmaMessage, writeBoundary } from "../src/stateboundary/stateboundary.js";
+import { installPaperMode } from "../src/stateboundary/paper.js";
+import { sigmaMessage } from "../src/stateboundary/stateboundary.js";
 import {
 	DEFAULT_TOOL_CYCLES,
 	installStateCommitCache,
@@ -15,13 +16,10 @@ import {
 	observeStateCommitResult,
 	parseToolCycles,
 	rawJsonMember,
-	recordStateWindowIntoTranscript,
 	resetStateCommitCache,
-	resolveStateWindow,
 	STATE_COMMIT_DOC_KEY,
 	STATE_COMMIT_TOOL_NAMES,
 	STATE_COMMIT_VERSION_KEY,
-	STATE_WINDOW_ENTRY_TYPE,
 	type StateWindowOff,
 	type StateWindowOptions,
 	seedStateCommitCache,
@@ -95,23 +93,18 @@ const sigmaOf = (toolCallId: string, text: string) =>
 	sigmaFromResult(observeStateCommitResult(toolResultEvent(toolCallId, text)));
 
 describe("configuration fails closed", () => {
-	test("is off unless enabled is true, and unrelated to any raw env spelling", () => {
-		expect(resolveStateWindow({ enabled: true })).toEqual({ cycles: DEFAULT_TOOL_CYCLES });
-		expect(resolveStateWindow({ enabled: false })).toBeNull();
+	test("uses DEFAULT_TOOL_CYCLES when nothing is configured", () => {
+		expect(stateWindowSetting({})).toEqual({ cycles: DEFAULT_TOOL_CYCLES });
 	});
 
 	test("the kill switch refuses on anything that is not a recognized affirmative", () => {
 		for (const off of ["0", "false", "no", "off", "OFF", " No ", "garbage", "truthy", "-1", "2"]) {
-			expect(resolveStateWindow({ enabled: true, killSwitch: off }), off).toBeNull();
+			expect(stateWindowSetting({ killSwitch: off }), off).toMatchObject({ condition: "kill-switch" });
 		}
 		// Only an explicit affirmative, or no override, lets the mode run.
 		for (const on of ["1", "true", "yes", "on", " ON ", ""]) {
-			expect(resolveStateWindow({ enabled: true, killSwitch: on }), on).toEqual({ cycles: DEFAULT_TOOL_CYCLES });
+			expect(stateWindowSetting({ killSwitch: on }), on).toEqual({ cycles: DEFAULT_TOOL_CYCLES });
 		}
-		expect(
-			resolveStateWindow({ enabled: false, killSwitch: "1" }),
-			"the kill switch alone never enables anything",
-		).toBeNull();
 	});
 
 	test("a malformed cycle depth turns the mode OFF — it is never clamped or defaulted", () => {
@@ -122,55 +115,44 @@ describe("configuration fails closed", () => {
 		expect(parseToolCycles(String(MAX_TOOL_CYCLES))).toBe(MAX_TOOL_CYCLES);
 		for (const bad of ["abc", "4oops", "-3", " 4", "4 ", "4.0", String(MAX_TOOL_CYCLES + 1), "100000", " "]) {
 			expect(parseToolCycles(bad), JSON.stringify(bad)).toBeNull();
-			expect(resolveStateWindow({ enabled: true, cycles: bad }), JSON.stringify(bad)).toBeNull();
+			expect(stateWindowSetting({ cycles: bad }), JSON.stringify(bad)).toMatchObject({ condition: "cycles" });
 		}
-		expect(resolveStateWindow({ enabled: true, cycles: "2" })?.cycles).toBe(2);
+		expect(stateWindowSetting({ cycles: "2" })).toEqual({ cycles: 2 });
 	});
 
-	test("every null resolveStateWindow returns is a setting that names its own condition", () => {
+	test("every refusal names its own condition and a reason", () => {
 		const off: Array<[StateWindowOptions, string]> = [
-			[{ enabled: false }, "mode"],
-			[{ enabled: true, cycles: "4oops" }, "cycles"],
-			[{ enabled: true, cycles: String(MAX_TOOL_CYCLES + 1) }, "cycles"],
-			[{ enabled: true, killSwitch: "0" }, "kill-switch"],
-			[{ enabled: true, killSwitch: "garbage" }, "kill-switch"],
+			[{ cycles: "4oops" }, "cycles"],
+			[{ cycles: String(MAX_TOOL_CYCLES + 1) }, "cycles"],
+			[{ killSwitch: "0" }, "kill-switch"],
+			[{ killSwitch: "garbage" }, "kill-switch"],
 		];
 		for (const [options, condition] of off) {
 			const setting = stateWindowSetting(options) as StateWindowOff;
-			expect(resolveStateWindow(options), JSON.stringify(options)).toBeNull();
 			expect(setting.condition, JSON.stringify(options)).toBe(condition);
 			expect(setting.reason.length, `${condition} refused with an empty reason`).toBeGreaterThan(0);
 		}
-		// A setting that resolves carries the configuration and no condition.
-		const on = stateWindowSetting({ enabled: true, cycles: "2" });
-		expect("condition" in on).toBe(false);
-		expect(on).toEqual({ cycles: 2 });
 	});
 
 	// `fault` is false only for a recognized negative kill switch.
 	test("only a recognized negative kill switch is somebody's decision; every other refusal is a fault", () => {
 		for (const deliberate of ["0", "false", "no", "off", "OFF", " No "]) {
-			const setting = stateWindowSetting({ enabled: true, killSwitch: deliberate }) as StateWindowOff;
+			const setting = stateWindowSetting({ killSwitch: deliberate }) as StateWindowOff;
 			expect(setting.condition, deliberate).toBe("kill-switch");
 			expect(setting.fault, `${deliberate} reads as a fault, not as the operator's own switch`).toBe(false);
 		}
-		for (const options of [
-			{ enabled: true, killSwitch: "garbage" },
-			{ enabled: true, killSwitch: "2" },
-			{ enabled: false },
-			{ enabled: true, cycles: "-1" },
-		]) {
+		for (const options of [{ killSwitch: "garbage" }, { killSwitch: "2" }, { cycles: "-1" }]) {
 			expect((stateWindowSetting(options) as StateWindowOff).fault, JSON.stringify(options)).toBe(true);
 		}
 	});
 
 	test("a quoted value cannot run away with the log line", () => {
-		const setting = stateWindowSetting({ enabled: true, killSwitch: "x".repeat(4000) }) as StateWindowOff;
+		const setting = stateWindowSetting({ killSwitch: "x".repeat(4000) }) as StateWindowOff;
 		expect(setting.reason.length, `the reason is ${setting.reason.length} characters long`).toBeLessThan(200);
 		expect(setting.reason, "a clipped value does not say it was clipped").toContain("…");
 	});
 
-	test("the ceiling matches an external write-boundary check", () => {
+	test("caps the trailing cycle depth at 20", () => {
 		expect(MAX_TOOL_CYCLES).toBe(20);
 	});
 });
@@ -200,11 +182,7 @@ describe("Σ selection", () => {
 	test("ONLY pi's isError === false makes a result Σ — nothing weaker, nothing absent", () => {
 		// Success is `isError` compared to the literal `false`; an absent flag or any other
 		// value is not a success.
-		expect(observeStateCommitResult(toolResultEvent("c1", committed(7)))).toEqual({
-			toolName: SIGMA,
-			toolCallId: "c1",
-			text: committed(7),
-		});
+		expect(observeStateCommitResult(toolResultEvent("c1", committed(7)))).toEqual({ text: committed(7) });
 		for (const over of [
 			{ isError: true },
 			{ isError: undefined },
@@ -228,10 +206,10 @@ describe("Σ selection", () => {
 		const cache = newStateCommitCache();
 		cache.observe(toolResultEvent("c1", committed(4)));
 		cache.observe(toolResultEvent("c2", staleRefusal, { isError: true }));
-		expect(cache.latest()).toEqual({ toolName: SIGMA, toolCallId: "c1", text: committed(4) });
+		expect(cache.latest()).toEqual({ text: committed(4) });
 
 		const sigma = sigmaFromResult(cache.latest())!;
-		expect(sigma.version, "the newest SUCCESSFUL commit, not the newest commit").toBe(4);
+		expect(sigma.versionText, "the newest SUCCESSFUL commit, not the newest commit").toBe("4");
 		const carried = sigmaMessage(sigma, 1).content as string;
 		expect(carried, "the valid state survived").toContain("step one");
 		expect(carried, "the refusal text is not the agent's memory").not.toContain("stale");
@@ -243,17 +221,13 @@ describe("Σ selection", () => {
 		const cache = newStateCommitCache();
 		cache.observe(toolResultEvent("c1", committed(4)));
 		cache.observe(toolResultEvent("c2", committed(5)));
-		expect(sigmaFromResult(cache.latest())?.version).toBe(5);
+		expect(sigmaFromResult(cache.latest())?.versionText).toBe("5");
 	});
 
 	test("a result text the window cannot carry is not Σ, however pi flagged it", () => {
 		// Extraction fails closed: a version that does not slice out as a JSON number, or a doc
 		// that does not slice out as an object, yields no Σ.
 		expect(sigmaOf("c1", committed(7))).toEqual({
-			toolCallId: "c1",
-			// The cached bytes are carried alongside.
-			text: committed(7),
-			version: 7,
 			versionText: "7",
 			doc: JSON.stringify({ done: ["step one"] }),
 		});
@@ -272,7 +246,7 @@ describe("Σ selection", () => {
 			JSON.stringify({ version: 7, doc: 0 }),
 			'{"version":1,"doc":{"a":1}', // truncated: the scanner and a parse must not disagree
 		]) {
-			expect(sigmaFromResult({ toolName: SIGMA, toolCallId: "c1", text }), JSON.stringify(text)).toBeNull();
+			expect(sigmaFromResult({ text }), JSON.stringify(text)).toBeNull();
 		}
 		expect(sigmaFromResult(null)).toBeNull();
 	});
@@ -377,14 +351,13 @@ describe("Σ selection", () => {
 		expect(
 			resumed.latest(),
 			"the newest SUCCESS on the branch — not the newest entry, not the refusal, not the engram tool",
-		).toEqual({ toolName: SIGMA, toolCallId: "c3", text: committed(5) });
+		).toEqual({ text: committed(5) });
 
 		const sigma = sigmaFromResult(resumed.latest())!;
-		expect(sigma.version).toBe(5);
-		expect(
-			sigmaMessage(sigma, 1).content,
-			"…and the re-derived Σ is what the boundary carries, which is where losing it would have hurt",
-		).toSatisfy((content: unknown) => typeof content === "string" && content.startsWith(stateWindowPreamble("5")));
+		expect(sigma.versionText).toBe("5");
+		expect(sigmaMessage(sigma, 1).content, "…and the re-derived Σ is what the projection carries").toSatisfy(
+			(content: unknown) => typeof content === "string" && content.startsWith(stateWindowPreamble("5")),
+		);
 	});
 
 	test("the seed reads pi's persisted flag, and a readable branch replaces the cache", () => {
@@ -399,7 +372,7 @@ describe("Σ selection", () => {
 			only(toolResultMessage("c1", committed(4), { isError: undefined })),
 			"an absent flag is not a success",
 		).toBeNull();
-		expect(only(toolResultMessage("c1", committed(4)))?.toolCallId).toBe("c1");
+		expect(only(toolResultMessage("c1", committed(4)))?.text).toBe(committed(4));
 		// Non-message and malformed entries are ignored.
 		const junk = newStateCommitCache();
 		seedStateCommitCacheFromEntries(junk, [null, "nope", 7, {}, { message: null }, { message: "x" }, []]);
@@ -407,7 +380,7 @@ describe("Σ selection", () => {
 
 		// A readable branch replaces the cache.
 		seedStateCommitCache({ sessionManager: { getBranch: () => [entry(toolResultMessage("c7", committed(8)))] } });
-		expect(stateCommitCache().latest()?.toolCallId).toBe("c7");
+		expect(stateCommitCache().latest()?.text).toBe(committed(8));
 		seedStateCommitCache({ sessionManager: { getBranch: () => [] } });
 		expect(stateCommitCache().latest(), "a session that committed nothing carries nothing over").toBeNull();
 	});
@@ -421,13 +394,13 @@ describe("Σ selection", () => {
 		const noBranch = (id: string) => ({ sessionManager: { getSessionId: () => id } });
 
 		seedStateCommitCache(branchOf("S1", "c1", committed(4)));
-		expect(stateCommitCache().latest()?.toolCallId).toBe("c1");
+		expect(stateCommitCache().latest()?.text).toBe(committed(4));
 		// Live commits after the seed belong to S1 too.
 		stateCommitCache().observe(toolResultEvent("c2", committed(5)));
 
 		const kept: string[] = [];
 		seedStateCommitCache(noBranch("S1"), (m) => kept.push(m));
-		expect(stateCommitCache().latest()?.toolCallId, "a RELOAD of S1 keeps what S1 committed").toBe("c2");
+		expect(stateCommitCache().latest()?.text, "a RELOAD of S1 keeps what S1 committed").toBe(committed(5));
 		expect(kept.join("")).toMatch(/still session S1 — kept the Σ already cached/);
 
 		// A different, unreadable or absent id clears.
@@ -450,7 +423,7 @@ describe("Σ selection", () => {
 		] as const) {
 			resetStateCommitCache();
 			seedStateCommitCache(branchOf("S1", "c1", committed(4)));
-			expect(stateCommitCache().latest()?.toolCallId, name as string).toBe("c1");
+			expect(stateCommitCache().latest()?.text, name as string).toBe(committed(4));
 			const notes: string[] = [];
 			seedStateCommitCache(ctx, (m) => notes.push(m));
 			expect(
@@ -463,7 +436,7 @@ describe("Σ selection", () => {
 		// Live events without an established session identity must clear; null ids do not match.
 		resetStateCommitCache();
 		stateCommitCache().observe(toolResultEvent("live", committed(3)));
-		expect(stateCommitCache().latest()?.toolCallId).toBe("live");
+		expect(stateCommitCache().latest()?.text).toBe(committed(3));
 		seedStateCommitCache({});
 		expect(
 			stateCommitCache().latest(),
@@ -484,20 +457,20 @@ describe("Σ selection", () => {
 		const noBranch = (id: string) => ({ sessionManager: { getSessionId: () => id } });
 
 		seedStateCommitCache(branchOf("S1", "c1", committed(4)));
-		expect(stateCommitCache().latest()?.toolCallId, "S1 is established").toBe("c1");
+		expect(stateCommitCache().latest()?.text, "S1 is established").toBe(committed(4));
 
 		seedStateCommitCache(noBranch("S2"));
 		expect(stateCommitCache().latest(), "the replacement by S2 clears S1's Σ").toBeNull();
 
 		stateCommitCache().observe(toolResultEvent("c9", committed(7)));
-		expect(stateCommitCache().latest()?.toolCallId, "S2 commits for itself").toBe("c9");
+		expect(stateCommitCache().latest()?.text, "S2 commits for itself").toBe(committed(7));
 
 		const notes: string[] = [];
 		seedStateCommitCache(noBranch("S2"), (m) => notes.push(m));
 		expect(
-			stateCommitCache().latest()?.toolCallId,
+			stateCommitCache().latest()?.text,
 			"a reload of S2 wiped S2's OWN Σ — the clear did not record whose session the cache had become",
-		).toBe("c9");
+		).toBe(committed(7));
 		expect(notes.join("")).toMatch(/still session S2 — kept the Σ already cached/);
 
 		// S3 does not inherit what S2 committed.
@@ -526,38 +499,26 @@ describe("Σ selection", () => {
 
 		expect(handlers[0]!.handler(toolResultEvent("c1", committed(2)), {})).toBeUndefined();
 		expect(
-			stateCommitCache().latest()?.toolCallId,
+			stateCommitCache().latest()?.text,
 			"the live commit landed in an orphaned cache — Σ would freeze at whatever the seed found",
-		).toBe("c1");
+		).toBe(committed(2));
 	});
 
-	test("the boundary resolves Σ at WRITE time, across a rebinding seed", () => {
-		// Exercise writeBoundary's default supplier after session_start rebinds the cache.
-		const written: Array<{ messages: unknown[]; options: Record<string, unknown> }> = [];
-		const pi = {
-			on: () => {},
-			replaceTranscript: (messages: unknown[], options: unknown) =>
-				written.push({ messages, options: options as Record<string, unknown> }),
-		};
+	test("the projection resolves Σ at call time, across a rebinding seed", () => {
+		// Exercise installPaperMode's default supplier after session_start rebinds the cache.
+		const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+		installPaperMode(
+			{ on: (event, handler) => handlers.set(event, handler) },
+			{ cycles: 1, requireCommit: "off" },
+			{ now: () => 42 },
+		);
 
 		// A session_start rebinds, then the agent commits.
 		seedStateCommitCache({ sessionManager: { getSessionId: () => "S1", getBranch: () => [] } });
 		stateCommitCache().observe(toolResultEvent("c1", committed(4)));
 
-		const rec = writeBoundary(
-			pi,
-			{ cycles: 1 },
-			{ requests: 1, rewrites: 0, refusals: 0 },
-			{ branch: () => [], now: () => 42 },
-			null,
-		);
-		expect(
-			"failed" in rec ? rec.reason : undefined,
-			"the boundary was frozen on the binding it held before the seed",
-		).toBeUndefined();
-		expect((rec as { stateVersion: number }).stateVersion).toBe(4);
-		expect(written[0]!.options.source).toBe(STATE_BOUNDARY_SOURCE);
-		expect((written[0]!.messages[0] as { content: string }).content).toBe(
+		const projected = handlers.get("context")!({ messages: [] }, null) as { messages: Array<{ content: string }> };
+		expect(projected.messages[0]!.content, "the projection was frozen on the binding it held before the seed").toBe(
 			stateWindowPreamble("4") + JSON.stringify({ done: ["step one"] }),
 		);
 	});
@@ -570,17 +531,17 @@ describe("Σ selection", () => {
 		const observe = stateCommitCache().observe;
 
 		observe(toolResultEvent("before", committed(1)));
-		expect(latest()?.toolCallId).toBe("before");
+		expect(latest()?.text).toBe(committed(1));
 
 		seedStateCommitCache({ sessionManager: { getSessionId: () => "S2", getBranch: () => [] } });
 		expect(facade.latest(), "a captured façade served a cache the seed replaced").toBeNull();
 		expect(latest(), "a captured `latest` served a cache the seed replaced").toBeNull();
 
 		observe(toolResultEvent("after", committed(2)));
-		expect(stateCommitCache().latest()?.toolCallId, "a captured `observe` wrote into a cache the seed replaced").toBe(
-			"after",
+		expect(stateCommitCache().latest()?.text, "a captured `observe` wrote into a cache the seed replaced").toBe(
+			committed(2),
 		);
-		expect(latest()?.toolCallId).toBe("after");
+		expect(latest()?.text).toBe(committed(2));
 	});
 
 	test("the accessor hands out no way to rebind, reassign or edit — at RUNTIME, not by type", () => {
@@ -619,43 +580,7 @@ describe("Σ selection", () => {
 	});
 });
 
-describe("the transcript record", () => {
-	test("writes a sproot-state-window custom entry, and survives a pi without appendEntry", () => {
-		const written: Array<[string, unknown]> = [];
-		const record = {
-			cycles: 1,
-			messagesBefore: 12,
-			messagesAfter: 5,
-			bytesBefore: 400,
-			bytesAfter: 90,
-			droppedMessages: 7,
-			droppedCycles: 3,
-			state: "rehomed" as const,
-			requests: 1,
-			rewrites: 1,
-			refusals: 0,
-		};
-		recordStateWindowIntoTranscript({ appendEntry: (t, d) => written.push([t, d]) }, record);
-		expect(written).toEqual([[STATE_WINDOW_ENTRY_TYPE, record]]);
-
-		const notes: string[] = [];
-		recordStateWindowIntoTranscript({}, record, (m) => notes.push(m));
-		expect(written.length).toBe(1);
-		expect(notes.length).toBe(1);
-
-		const thrown: string[] = [];
-		recordStateWindowIntoTranscript(
-			{
-				appendEntry() {
-					throw new Error("no");
-				},
-			},
-			record,
-			(m) => thrown.push(m),
-		);
-		expect(thrown.length).toBe(1);
-	});
-
+describe("Σ extraction", () => {
 	test("re-homes Σ's document as the payload's OWN BYTES, verbatim", () => {
 		// The document is sliced from the payload, not reserialized.
 		const sigma = sigmaOf("c1", committed(4))!;
@@ -682,11 +607,6 @@ describe("the transcript record", () => {
 					'"updatedAt":"2026-09-09T14:30:38.127710124Z","version":1}',
 			),
 		).toEqual({
-			toolCallId: "c1",
-			text:
-				'{"doc":{"objective":"ship the core","step":1},"maxStateBytes":256,' +
-				'"updatedAt":"2026-09-09T14:30:38.127710124Z","version":1}',
-			version: 1,
 			versionText: "1",
 			doc: '{"objective":"ship the core","step":1}',
 		});

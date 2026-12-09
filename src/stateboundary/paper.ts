@@ -1,29 +1,25 @@
 /**
  * Paper mode: the prompt is rebuilt on every model call as [Σ, newest user turn, last N
- * complete tool cycles], and every action must arrive with a `state_commit`; `state_get` is exempt. Nothing
- * here calls `replaceTranscript`; pi's transcript is left as is and only the per-call
- * context is projected.
+ * complete tool cycles], and every action must arrive with a `state_commit`; `state_get` is exempt.
+ * pi's transcript is left as is and only the per-call context is projected.
  *
  * Paper terms: P is the system prompt (PAPER_CONTRACT appended), Σ_t is the Σ message,
  * O_t is the trailing cycles.
  */
 
-import { type BoundaryAPI, type BoundaryDeps, boundaryMessages } from "./stateboundary.js";
+import { type BoundaryAPI, boundaryMessages } from "./stateboundary.js";
 import {
+	type CachedStateCommit,
 	isStateCommitToolName,
 	isStateGetToolName,
 	quoted,
 	type Sigma,
 	type StateWindowOff,
+	type StateWindowOptions,
 	sigmaFromResult,
 	stateCommitCache,
 	stateWindowSetting,
 } from "./statewindow.js";
-
-/** Cycle depth used in paper mode when N is not configured. */
-const PAPER_DEFAULT_TOOL_CYCLES = 1;
-
-export type StateMode = "boundary" | "paper";
 
 /** `every`: each commit-less message blocks. `off`: never. A number K: blocks once K consecutive messages had no commit. */
 export type RequireCommit = "every" | "off" | number;
@@ -34,9 +30,7 @@ export interface PaperConfig {
 }
 
 /** Raw spellings, as read from the environment. */
-export interface PaperOptions {
-	killSwitch?: string;
-	cycles?: string;
+export interface PaperOptions extends StateWindowOptions {
 	requireCommit?: string;
 }
 
@@ -52,17 +46,6 @@ export const PAPER_COMMIT_REQUIRED_REASON = "include a state_commit call in the 
 
 const POSITIVE_INTEGER = /^[1-9][0-9]*$/;
 
-/** `paper` for unset, empty or `paper`, `boundary` for `boundary`, otherwise the refusal. */
-export function stateModeSetting(raw: string | undefined): StateMode | StateWindowOff {
-	if (raw === undefined || raw === "" || raw === "paper") return "paper";
-	if (raw === "boundary") return "boundary";
-	return {
-		condition: "state-mode",
-		fault: true,
-		reason: `mode=${quoted(raw)} is not one of boundary/paper`,
-	};
-}
-
 function parseRequireCommit(raw: string | undefined): RequireCommit | null {
 	if (raw === undefined || raw === "") return "every";
 	if (raw === "every" || raw === "off") return raw;
@@ -71,14 +54,9 @@ function parseRequireCommit(raw: string | undefined): RequireCommit | null {
 	return Number.isSafeInteger(k) ? k : null;
 }
 
-/** Paper configuration, or the condition that refused it. The kill switch and cycle parsing are the boundary mode's. */
+/** Paper configuration, or the condition that refused it. */
 export function paperSetting(options: PaperOptions): PaperConfig | StateWindowOff {
-	const window = stateWindowSetting({
-		enabled: true,
-		killSwitch: options.killSwitch,
-		cycles:
-			options.cycles === undefined || options.cycles === "" ? String(PAPER_DEFAULT_TOOL_CYCLES) : options.cycles,
-	});
+	const window = stateWindowSetting(options);
 	if ("condition" in window) return window;
 	const requireCommit = parseRequireCommit(options.requireCommit);
 	if (requireCommit === null) {
@@ -97,7 +75,7 @@ interface PiMessage {
 	content?: unknown;
 }
 
-const EMPTY_SIGMA: Sigma = { toolCallId: "", text: "", version: 0, versionText: "0", doc: "{}" };
+const EMPTY_SIGMA: Sigma = { versionText: "0", doc: "{}" };
 
 /**
  * [Σ, newest user turn, last N complete cycles]. Σ is `{}` at version 0 before any commit.
@@ -127,7 +105,12 @@ function toolCallNames(message: PiMessage): string[] | null {
 	return names.length === 0 ? null : names;
 }
 
-export interface PaperDeps extends Pick<BoundaryDeps, "sigma" | "now" | "log"> {}
+export interface PaperDeps {
+	/** Σ, read at call time so a rebind of the process cache is seen. */
+	sigma?: () => CachedStateCommit | null;
+	now?: () => number;
+	log?: (message: string) => void;
+}
 
 /**
  * Registers the paper-mode handlers: the contract on `before_agent_start`, the projection on
