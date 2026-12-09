@@ -52,6 +52,8 @@ The method pi-state implements.
 
 ## Claims
 
+Measured in [bench/results.md](../bench/results.md).
+
 - Table 1 (Warehouse, Gemini-3-Flash, T = 10–200): accuracy ≥ every baseline at every T (0.94 vs
   ≤ 0.88 at T = 200); mean prompt 1,736–1,905 chars at every T; 122,384 total tokens vs ≥ 2,608,755
   at T = 200.
