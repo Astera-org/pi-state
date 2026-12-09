@@ -12,8 +12,7 @@ import { sigmaFromResult, stateWindowPreamble } from "../src/stateboundary/state
 const commitText = (version: number | string, doc: string) =>
 	`{"doc":${doc},"maxStateBytes":4096,"updatedAt":"2026-09-16T00:00:00Z","version":${version}}`;
 
-const sigmaOf = (version: number | string, doc: string) =>
-	sigmaFromResult({ toolName: "mcp__sproot__state_commit", toolCallId: "call-1", text: commitText(version, doc) })!;
+const sigmaOf = (version: number | string, doc: string) => sigmaFromResult({ text: commitText(version, doc) })!;
 
 const user = (text: string) => ({ role: "user", content: text, timestamp: 1 });
 const callsMsg = (...ids: string[]) => ({

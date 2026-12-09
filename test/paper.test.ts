@@ -33,11 +33,7 @@ const conversation = (cycles: number) => {
 	return out;
 };
 
-const committed = {
-	toolName: "state_commit",
-	toolCallId: "k1",
-	text: '{"ok":true,"version":3,"doc":{"step":3}}',
-};
+const committed = { text: '{"ok":true,"version":3,"doc":{"step":3}}' };
 const sigma = sigmaFromResult(committed);
 
 type Handler = (event: unknown, ctx: unknown) => unknown;

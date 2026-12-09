@@ -23,10 +23,7 @@ export interface StateWindowOptions {
 }
 /** The trailing tool-cycle depth used when N is not configured. Constant; Σ carries anything older. */
 export declare const DEFAULT_TOOL_CYCLES = 1;
-/**
- * Maximum trailing cycles. At roughly 500–2000 tokens per cycle, 20 cycles occupy
- * 10–40k tokens. Some external callers use the same write-boundary ceiling.
- */
+/** Maximum trailing cycles. At roughly 500–2000 tokens per cycle, 20 cycles occupy 10–40k tokens. */
 export declare const MAX_TOOL_CYCLES = 20;
 /**
  * The names a `state_commit` tool result is accepted under: the local tool name registered by
@@ -79,10 +76,6 @@ export declare function isStateGetToolName(name: unknown): boolean;
 export declare function toolResultText(content: unknown): string;
 /** One finalized `state_commit` result that pi reported successful. */
 export interface CachedStateCommit {
-    /** The name it arrived under: one of STATE_COMMIT_TOOL_NAMES. */
-    toolName: string;
-    /** pi's id for the call it answered. */
-    toolCallId: string;
     /** The result's content as text, as pi held it. */
     text: string;
 }

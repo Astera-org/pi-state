@@ -5,10 +5,7 @@
  */
 /** The trailing tool-cycle depth used when N is not configured. Constant; Σ carries anything older. */
 export const DEFAULT_TOOL_CYCLES = 1;
-/**
- * Maximum trailing cycles. At roughly 500–2000 tokens per cycle, 20 cycles occupy
- * 10–40k tokens. Some external callers use the same write-boundary ceiling.
- */
+/** Maximum trailing cycles. At roughly 500–2000 tokens per cycle, 20 cycles occupy 10–40k tokens. */
 export const MAX_TOOL_CYCLES = 20;
 /**
  * The names a `state_commit` tool result is accepted under: the local tool name registered by
@@ -137,7 +134,7 @@ export function observeStateCommitResult(event) {
     if (typeof e.toolCallId !== "string" || e.toolCallId === "")
         return null;
     // Frozen: `text` is the bytes Σ is extracted from.
-    return Object.freeze({ toolName: e.toolName, toolCallId: e.toolCallId, text: toolResultText(e.content) });
+    return Object.freeze({ text: toolResultText(e.content) });
 }
 export function newStateCommitCache() {
     let newest = null;

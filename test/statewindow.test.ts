@@ -152,7 +152,7 @@ describe("configuration fails closed", () => {
 		expect(setting.reason, "a clipped value does not say it was clipped").toContain("…");
 	});
 
-	test("the ceiling matches an external write-boundary check", () => {
+	test("caps the trailing cycle depth at 20", () => {
 		expect(MAX_TOOL_CYCLES).toBe(20);
 	});
 });
@@ -182,11 +182,7 @@ describe("Σ selection", () => {
 	test("ONLY pi's isError === false makes a result Σ — nothing weaker, nothing absent", () => {
 		// Success is `isError` compared to the literal `false`; an absent flag or any other
 		// value is not a success.
-		expect(observeStateCommitResult(toolResultEvent("c1", committed(7)))).toEqual({
-			toolName: SIGMA,
-			toolCallId: "c1",
-			text: committed(7),
-		});
+		expect(observeStateCommitResult(toolResultEvent("c1", committed(7)))).toEqual({ text: committed(7) });
 		for (const over of [
 			{ isError: true },
 			{ isError: undefined },
@@ -210,7 +206,7 @@ describe("Σ selection", () => {
 		const cache = newStateCommitCache();
 		cache.observe(toolResultEvent("c1", committed(4)));
 		cache.observe(toolResultEvent("c2", staleRefusal, { isError: true }));
-		expect(cache.latest()).toEqual({ toolName: SIGMA, toolCallId: "c1", text: committed(4) });
+		expect(cache.latest()).toEqual({ text: committed(4) });
 
 		const sigma = sigmaFromResult(cache.latest())!;
 		expect(sigma.versionText, "the newest SUCCESSFUL commit, not the newest commit").toBe("4");
@@ -250,7 +246,7 @@ describe("Σ selection", () => {
 			JSON.stringify({ version: 7, doc: 0 }),
 			'{"version":1,"doc":{"a":1}', // truncated: the scanner and a parse must not disagree
 		]) {
-			expect(sigmaFromResult({ toolName: SIGMA, toolCallId: "c1", text }), JSON.stringify(text)).toBeNull();
+			expect(sigmaFromResult({ text }), JSON.stringify(text)).toBeNull();
 		}
 		expect(sigmaFromResult(null)).toBeNull();
 	});
@@ -355,14 +351,13 @@ describe("Σ selection", () => {
 		expect(
 			resumed.latest(),
 			"the newest SUCCESS on the branch — not the newest entry, not the refusal, not the engram tool",
-		).toEqual({ toolName: SIGMA, toolCallId: "c3", text: committed(5) });
+		).toEqual({ text: committed(5) });
 
 		const sigma = sigmaFromResult(resumed.latest())!;
 		expect(sigma.versionText).toBe("5");
-		expect(
-			sigmaMessage(sigma, 1).content,
-			"…and the re-derived Σ is what the boundary carries, which is where losing it would have hurt",
-		).toSatisfy((content: unknown) => typeof content === "string" && content.startsWith(stateWindowPreamble("5")));
+		expect(sigmaMessage(sigma, 1).content, "…and the re-derived Σ is what the projection carries").toSatisfy(
+			(content: unknown) => typeof content === "string" && content.startsWith(stateWindowPreamble("5")),
+		);
 	});
 
 	test("the seed reads pi's persisted flag, and a readable branch replaces the cache", () => {
@@ -377,7 +372,7 @@ describe("Σ selection", () => {
 			only(toolResultMessage("c1", committed(4), { isError: undefined })),
 			"an absent flag is not a success",
 		).toBeNull();
-		expect(only(toolResultMessage("c1", committed(4)))?.toolCallId).toBe("c1");
+		expect(only(toolResultMessage("c1", committed(4)))?.text).toBe(committed(4));
 		// Non-message and malformed entries are ignored.
 		const junk = newStateCommitCache();
 		seedStateCommitCacheFromEntries(junk, [null, "nope", 7, {}, { message: null }, { message: "x" }, []]);
@@ -385,7 +380,7 @@ describe("Σ selection", () => {
 
 		// A readable branch replaces the cache.
 		seedStateCommitCache({ sessionManager: { getBranch: () => [entry(toolResultMessage("c7", committed(8)))] } });
-		expect(stateCommitCache().latest()?.toolCallId).toBe("c7");
+		expect(stateCommitCache().latest()?.text).toBe(committed(8));
 		seedStateCommitCache({ sessionManager: { getBranch: () => [] } });
 		expect(stateCommitCache().latest(), "a session that committed nothing carries nothing over").toBeNull();
 	});
@@ -399,13 +394,13 @@ describe("Σ selection", () => {
 		const noBranch = (id: string) => ({ sessionManager: { getSessionId: () => id } });
 
 		seedStateCommitCache(branchOf("S1", "c1", committed(4)));
-		expect(stateCommitCache().latest()?.toolCallId).toBe("c1");
+		expect(stateCommitCache().latest()?.text).toBe(committed(4));
 		// Live commits after the seed belong to S1 too.
 		stateCommitCache().observe(toolResultEvent("c2", committed(5)));
 
 		const kept: string[] = [];
 		seedStateCommitCache(noBranch("S1"), (m) => kept.push(m));
-		expect(stateCommitCache().latest()?.toolCallId, "a RELOAD of S1 keeps what S1 committed").toBe("c2");
+		expect(stateCommitCache().latest()?.text, "a RELOAD of S1 keeps what S1 committed").toBe(committed(5));
 		expect(kept.join("")).toMatch(/still session S1 — kept the Σ already cached/);
 
 		// A different, unreadable or absent id clears.
@@ -428,7 +423,7 @@ describe("Σ selection", () => {
 		] as const) {
 			resetStateCommitCache();
 			seedStateCommitCache(branchOf("S1", "c1", committed(4)));
-			expect(stateCommitCache().latest()?.toolCallId, name as string).toBe("c1");
+			expect(stateCommitCache().latest()?.text, name as string).toBe(committed(4));
 			const notes: string[] = [];
 			seedStateCommitCache(ctx, (m) => notes.push(m));
 			expect(
@@ -441,7 +436,7 @@ describe("Σ selection", () => {
 		// Live events without an established session identity must clear; null ids do not match.
 		resetStateCommitCache();
 		stateCommitCache().observe(toolResultEvent("live", committed(3)));
-		expect(stateCommitCache().latest()?.toolCallId).toBe("live");
+		expect(stateCommitCache().latest()?.text).toBe(committed(3));
 		seedStateCommitCache({});
 		expect(
 			stateCommitCache().latest(),
@@ -462,20 +457,20 @@ describe("Σ selection", () => {
 		const noBranch = (id: string) => ({ sessionManager: { getSessionId: () => id } });
 
 		seedStateCommitCache(branchOf("S1", "c1", committed(4)));
-		expect(stateCommitCache().latest()?.toolCallId, "S1 is established").toBe("c1");
+		expect(stateCommitCache().latest()?.text, "S1 is established").toBe(committed(4));
 
 		seedStateCommitCache(noBranch("S2"));
 		expect(stateCommitCache().latest(), "the replacement by S2 clears S1's Σ").toBeNull();
 
 		stateCommitCache().observe(toolResultEvent("c9", committed(7)));
-		expect(stateCommitCache().latest()?.toolCallId, "S2 commits for itself").toBe("c9");
+		expect(stateCommitCache().latest()?.text, "S2 commits for itself").toBe(committed(7));
 
 		const notes: string[] = [];
 		seedStateCommitCache(noBranch("S2"), (m) => notes.push(m));
 		expect(
-			stateCommitCache().latest()?.toolCallId,
+			stateCommitCache().latest()?.text,
 			"a reload of S2 wiped S2's OWN Σ — the clear did not record whose session the cache had become",
-		).toBe("c9");
+		).toBe(committed(7));
 		expect(notes.join("")).toMatch(/still session S2 — kept the Σ already cached/);
 
 		// S3 does not inherit what S2 committed.
@@ -504,9 +499,9 @@ describe("Σ selection", () => {
 
 		expect(handlers[0]!.handler(toolResultEvent("c1", committed(2)), {})).toBeUndefined();
 		expect(
-			stateCommitCache().latest()?.toolCallId,
+			stateCommitCache().latest()?.text,
 			"the live commit landed in an orphaned cache — Σ would freeze at whatever the seed found",
-		).toBe("c1");
+		).toBe(committed(2));
 	});
 
 	test("the projection resolves Σ at call time, across a rebinding seed", () => {
@@ -536,17 +531,17 @@ describe("Σ selection", () => {
 		const observe = stateCommitCache().observe;
 
 		observe(toolResultEvent("before", committed(1)));
-		expect(latest()?.toolCallId).toBe("before");
+		expect(latest()?.text).toBe(committed(1));
 
 		seedStateCommitCache({ sessionManager: { getSessionId: () => "S2", getBranch: () => [] } });
 		expect(facade.latest(), "a captured façade served a cache the seed replaced").toBeNull();
 		expect(latest(), "a captured `latest` served a cache the seed replaced").toBeNull();
 
 		observe(toolResultEvent("after", committed(2)));
-		expect(stateCommitCache().latest()?.toolCallId, "a captured `observe` wrote into a cache the seed replaced").toBe(
-			"after",
+		expect(stateCommitCache().latest()?.text, "a captured `observe` wrote into a cache the seed replaced").toBe(
+			committed(2),
 		);
-		expect(latest()?.toolCallId).toBe("after");
+		expect(latest()?.text).toBe(committed(2));
 	});
 
 	test("the accessor hands out no way to rebind, reassign or edit — at RUNTIME, not by type", () => {

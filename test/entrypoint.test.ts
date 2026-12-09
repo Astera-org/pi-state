@@ -213,7 +213,7 @@ describe("restart survival: Σ outlives the process", () => {
 		expect(
 			stateCommitCache().latest(),
 			"session_start's reseed should have recovered the first process's commit from history",
-		).toEqual({ toolName: "state_commit", toolCallId: "call-1", text: commitText });
+		).toEqual({ text: commitText });
 
 		// The next model call's context carries the Σ process 1 committed.
 		const messages = project(secondProcess, [userMsg("continue")]);

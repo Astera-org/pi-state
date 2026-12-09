@@ -26,10 +26,7 @@ export interface StateWindowOptions {
 /** The trailing tool-cycle depth used when N is not configured. Constant; Σ carries anything older. */
 export const DEFAULT_TOOL_CYCLES = 1;
 
-/**
- * Maximum trailing cycles. At roughly 500–2000 tokens per cycle, 20 cycles occupy
- * 10–40k tokens. Some external callers use the same write-boundary ceiling.
- */
+/** Maximum trailing cycles. At roughly 500–2000 tokens per cycle, 20 cycles occupy 10–40k tokens. */
 export const MAX_TOOL_CYCLES = 20;
 
 /**
@@ -174,10 +171,6 @@ export function toolResultText(content: unknown): string {
 
 /** One finalized `state_commit` result that pi reported successful. */
 export interface CachedStateCommit {
-	/** The name it arrived under: one of STATE_COMMIT_TOOL_NAMES. */
-	toolName: string;
-	/** pi's id for the call it answered. */
-	toolCallId: string;
 	/** The result's content as text, as pi held it. */
 	text: string;
 }
@@ -207,7 +200,7 @@ export function observeStateCommitResult(event: unknown): CachedStateCommit | nu
 	if (e.isError !== false) return null;
 	if (typeof e.toolCallId !== "string" || e.toolCallId === "") return null;
 	// Frozen: `text` is the bytes Σ is extracted from.
-	return Object.freeze({ toolName: e.toolName as string, toolCallId: e.toolCallId, text: toolResultText(e.content) });
+	return Object.freeze({ text: toolResultText(e.content) });
 }
 
 export function newStateCommitCache(): StateCommitCache {
