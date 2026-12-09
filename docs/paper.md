@@ -11,19 +11,23 @@ The method pi-state implements.
 
 1. Each step's prompt is `A_t = (P, Σ_t, O_t)` (§3, Eq. 2; core:205).
    - P: the immutable procedural specification: contract, task, tools (§3; core:192).
-   - Σ_t: the full structured state as JSON (App. A.4; core:202). Σ_0 is `{}` (Alg. 1; core:194).
+   - Σ_t: the full structured state as JSON (App. A.4; core:202). Σ_0 is an input (Alg. 1); the
+     reference starts from `{}` (core:194).
    - O_t: the latest observation only (§3; core:203).
 2. The prompt never contains previous observations, actions or reasoning (§3; core:205).
 3. One generation yields `(R_t, ΔΣ_t, a_t)`: reasoning, a state patch, one action (§3.2, Eq. 3; core:63-94).
-4. `Σ_{t+1} = Σ_t ⊕ ΔΣ_t`: dictionary merge; `null` deletes a key; an object merges into the object
-   at the same key; any other value replaces (§3.2, Eq. 4; core:37-52).
-5. The runtime owns the schema and validates each patch. An invalid patch is rolled back and the
-   step retried (§7).
-6. Every reply carries both `state_patch` and `action` (App. A.4). A missing or non-object
-   `state_patch` is applied as `{}`, which changes nothing (core:86-88, core:44-52).
-7. Reasoning is discarded after each step (§3.2; App. A.4; core:205).
+4. `Σ_{t+1} = Σ_t ⊕ ΔΣ_t`, a dictionary merge with `null` deletion (§3.2, Eq. 4). Per key of ΔΣ_t
+   (core:44-52): `null` deletes the key; an object merges recursively only when the stored value is
+   also an object; any other value replaces the stored one as is, so `{"x":{"y":null}}` onto `{}`
+   gives `{"x":{"y":null}}`.
+5. The runtime owns the schema and validates each patch (§7).
+6. App. A.4 requires `state_patch` in every reply; `{}` changes nothing (Eq. 4). The reference
+   applies a missing `state_patch` as `{}` (core:86-88).
+7. A malformed patch (not an object, or invalid under the schema) leaves Σ_t unchanged and the step
+   is retried (§7). The reference instead coerces a non-object patch to `{}` (core:86-88).
+8. Reasoning is discarded after each step (§3.2; App. A.4; core:205).
 
-## pi mapping
+## pi mapping (target design)
 
 | Method | pi |
 | --- | --- |
@@ -32,8 +36,8 @@ The method pi-state implements.
 | O_t (Eq. 2) | the last action's result without that action, in the same user message; absent before the first action |
 | R_t (Eq. 3) | the assistant message's text and thinking; never in a later prompt |
 | ΔΣ_t, a_t (Eq. 3) | one patch and one action in the same assistant output; extra actions are removed at `message_end`. Mechanism: see Deviations |
-| ⊕, validation (Eq. 4, §7) | `src/agentstate` checks ΔΣ_t against the schema and byte cap and merges it before a_t runs; `src/backend` stores Σ |
-| rollback, retry (§7) | an invalid ΔΣ_t leaves Σ unchanged, a_t does not run, and the validation error is O_{t+1} |
+| ⊕, validation (Eq. 4, §7) | before a_t runs, `src/agentstate` checks ΔΣ_t against the schema, merges it, and checks the merged Σ against the byte cap; `src/backend` stores Σ |
+| rollback, retry (§7) | a malformed ΔΣ_t or an over-cap merged Σ leaves Σ unchanged, a_t does not run, and the error is O_{t+1} |
 | no history (§3) | `session_before_compact` cancels `pi`'s compaction |
 
 ## Deviations
@@ -41,6 +45,7 @@ The method pi-state implements.
 | Deviation | Reason |
 | --- | --- |
 | a_t is issued through `pi`'s native tool calling, not as the `action` string in the JSON block (App. A.4) | `pi` validates arguments and runs tools only for native tool calls |
+| A `null` inside an object value deletes even when the stored value is not an object: `{"x":{"y":null}}` onto `{}` gives `{"x":{}}` (Method 4) | `src/agentstate` follows JSON Merge Patch (RFC 7396) |
 
 ## Claims
 
