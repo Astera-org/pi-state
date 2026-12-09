@@ -1,10 +1,6 @@
 // The pi extension entrypoint: registers `state_get` and `state_commit` as local pi tools
 // backed by the file backend (`../backend`), and installs the transcript boundary
 // (`../stateboundary`).
-//
-// The tools are registered under their bare names (`state_get`, `state_commit`), one of
-// the spellings `STATE_COMMIT_TOOL_NAMES` (statewindow.ts) recognizes for a
-// `state_commit` result.
 
 import {
 	type DocObject,

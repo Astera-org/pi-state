@@ -24,11 +24,11 @@ import {
 	stateWindowPreamble,
 } from "../src/stateboundary/statewindow.js";
 
-const SIGMA_TOOL = "mcp__sproot__state_commit";
+const SIGMA_TOOL = "state_commit";
 
 /**
- * A successful state_commit payload as an MCP-backed `state_commit` tool renders it:
- * compact, numeric `version`, the committed document under `doc`, transport beside them.
+ * A successful state_commit payload: compact, numeric `version`, the committed document under
+ * `doc`, other fields beside them.
  */
 const commitText = (version: number | string, doc: string) =>
 	`{"doc":${doc},"maxStateBytes":4096,"updatedAt":"2026-09-16T00:00:00Z","version":${version}}`;

@@ -12,15 +12,6 @@ export const DEFAULT_TOOL_CYCLES = 4;
  */
 export const MAX_TOOL_CYCLES = 20;
 /**
- * The names a `state_commit` tool result is accepted under: the local tool name registered by
- * `src/entrypoint`, and the MCP-style `mcp__sproot__state_commit` for callers that front this
- * module with an MCP-backed tool.
- *
- * Names are matched exactly, not by suffix: `mcp__sproot-engram__state_commit` is a different
- * tool and is not eligible to become Σ.
- */
-export const STATE_COMMIT_TOOL_NAMES = ["state_commit", "mcp__sproot__state_commit"];
-/**
  * Payload keys: version is a JSON number and doc a JSON object. Both reach the
  * prompt as exact sliced bytes. Success is determined separately by pi's isError flag.
  */
@@ -113,12 +104,13 @@ export function resolveStateWindow(options) {
     const setting = stateWindowSetting(options);
     return "condition" in setting ? null : setting;
 }
+/** Whether `name` is the `state_commit` tool `src/entrypoint` registers, matched exactly. */
 export function isStateCommitToolName(name) {
-    return typeof name === "string" && STATE_COMMIT_TOOL_NAMES.includes(name);
+    return name === "state_commit";
 }
-const STATE_GET_TOOL_NAMES = ["state_get", "mcp__sproot__state_get"];
+/** Whether `name` is the `state_get` tool `src/entrypoint` registers, matched exactly. */
 export function isStateGetToolName(name) {
-    return typeof name === "string" && STATE_GET_TOOL_NAMES.includes(name);
+    return name === "state_get";
 }
 /** A tool result's payload as text, from a string, an array of parts, or any other JSON value. */
 export function toolResultText(content) {

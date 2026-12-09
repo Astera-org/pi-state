@@ -70,14 +70,13 @@ export interface PaperDeps extends Pick<BoundaryDeps, "sigma" | "now" | "log"> {
  * each `state_commit` (`tool_result`, `tool_execution_end`).
  *
  * The gate holds an action when Σ is not proven current: a commit that ended without landing, or
- * one whose result never arrived, holds every later action until a commit succeeds; a commit naming
- * a version older than Σ holds its own action, since the store's version only moves forward. It
- * never holds a commit that may land. pi preflights a message's calls in order and ends a call it
- * rejects or another extension blocks before preflighting the next; the entrypoint registers
- * `state_commit` as sequential in paper mode, so a commit that runs has ended too. An action placed
- * after a commit is therefore gated on how that commit ended. An action placed before its commit is
- * admitted on the license unless an earlier hold applies. A call another tool issued (codemode)
- * takes its parent's admission.
+ * a message whose last commit never ended, holds every later action until a commit lands. It never
+ * holds a commit that may land. The entrypoint registers `state_commit` as sequential while this
+ * gate is installed, so pi runs a message carrying one a call at a time, in order: an action after
+ * a commit is preflighted once that commit has ended, and is gated on how it ended. An action
+ * placed before its message's first commit is admitted on the license unless an earlier hold
+ * applies or that commit names a version older than Σ, which the store, whose version only moves
+ * forward, refuses. A call another tool issued (codemode) takes its parent's admission.
  */
 export declare function installPaperMode(pi: BoundaryAPI, config: PaperConfig, deps?: PaperDeps): void;
 export {};

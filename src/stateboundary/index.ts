@@ -58,7 +58,6 @@ export {
 	resetStateCommitCache,
 	resolveStateWindow,
 	STATE_COMMIT_DOC_KEY,
-	STATE_COMMIT_TOOL_NAMES,
 	STATE_COMMIT_VERSION_KEY,
 	STATE_WINDOW_ENTRY_TYPE,
 	seedStateCommitCache,

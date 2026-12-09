@@ -19,7 +19,6 @@ import {
 	resetStateCommitCache,
 	resolveStateWindow,
 	STATE_COMMIT_DOC_KEY,
-	STATE_COMMIT_TOOL_NAMES,
 	STATE_COMMIT_VERSION_KEY,
 	STATE_WINDOW_ENTRY_TYPE,
 	type StateWindowOff,
@@ -33,11 +32,11 @@ import {
 	toolResultText,
 } from "../src/stateboundary/statewindow.js";
 
-const SIGMA = "mcp__sproot__state_commit";
+const SIGMA = "state_commit";
 
 /**
- * Successful MCP state_commit payload: numeric version, committed doc, and transport
- * fields; compact JSON with sorted keys.
+ * A successful state_commit payload: numeric version, committed doc, and other fields;
+ * compact JSON with sorted keys.
  */
 const committed = (version: number, doc?: unknown) =>
 	JSON.stringify({
@@ -47,10 +46,7 @@ const committed = (version: number, doc?: unknown) =>
 		[STATE_COMMIT_VERSION_KEY]: version,
 	});
 
-/**
- * A stale-version CAS refusal as an MCP-backed `state_commit` tool returns it. The bridge
- * throws on the server's `isError`, so pi finalizes the call with `isError: true`.
- */
+/** A stale-version refusal: `state_commit` throws, so pi finalizes the call with `isError: true`. */
 const staleRefusal = "conflict: state version 7 is stale; re-read with state_get and commit again";
 
 /**
@@ -176,19 +172,14 @@ describe("configuration fails closed", () => {
 });
 
 describe("Σ selection", () => {
-	test("accepts only the bare tool name and the MCP-style spelling", () => {
-		expect([...STATE_COMMIT_TOOL_NAMES]).toEqual(["state_commit", "mcp__sproot__state_commit"]);
+	test("accepts only the tool name state_commit", () => {
 		expect(isStateCommitToolName("state_commit")).toBe(true);
-		expect(isStateCommitToolName("mcp__sproot__state_commit")).toBe(true);
 		for (const near of [
-			"mcp__sproot-engram__state_commit",
-			"mcp__other__state_commit",
 			"__state_commit",
 			"x__state_commit",
 			"state_commit ",
 			" state_commit",
 			"state_get",
-			"mcp__sproot__state_get",
 			"prestate_commit",
 			undefined,
 			42,
@@ -352,12 +343,12 @@ describe("Σ selection", () => {
 		expect(sigmaFromResult(cache.latest()), "and the refusal text is never carried as one").toBeNull();
 	});
 
-	test("an engram tool result of the same shape is not eligible to become Σ", () => {
+	test("another tool's result of the same shape is not eligible to become Σ", () => {
 		// Tool names match exactly, not by suffix; the cache refuses this name.
-		const engram = "mcp__sproot-engram__state_commit";
+		const other = "x__state_commit";
 		const cache = newStateCommitCache();
-		expect(isStateCommitToolName(engram), "the name gate is exact, not a suffix match").toBe(false);
-		cache.observe(toolResultEvent("c1", committed(9), { toolName: engram }));
+		expect(isStateCommitToolName(other), "the name gate is exact, not a suffix match").toBe(false);
+		cache.observe(toolResultEvent("c1", committed(9), { toolName: other }));
 		expect(cache.latest(), "so it is not even eligible to become Σ").toBeNull();
 	});
 
@@ -371,12 +362,12 @@ describe("Σ selection", () => {
 			entry(toolResultMessage("c2", staleRefusal, { isError: true })),
 			entry({ role: "assistant", content: "…" }),
 			entry(toolResultMessage("c3", committed(5))),
-			entry(toolResultMessage("c4", committed(9), { toolName: "mcp__sproot-engram__state_commit" })),
+			entry(toolResultMessage("c4", committed(9), { toolName: "x__state_commit" })),
 			{ type: "thinking_level_change", thinkingLevel: "off" },
 		]);
 		expect(
 			resumed.latest(),
-			"the newest SUCCESS on the branch — not the newest entry, not the refusal, not the engram tool",
+			"the newest SUCCESS on the branch — not the newest entry, not the refusal, not the other tool",
 		).toEqual({ toolName: SIGMA, toolCallId: "c3", text: committed(5) });
 
 		const sigma = sigmaFromResult(resumed.latest())!;
@@ -674,7 +665,7 @@ describe("the transcript record", () => {
 		expect(sigmaOf("c1", JSON.stringify(payload, null, 2))?.doc).toBe(
 			JSON.stringify(doc, null, 2).replace(/\n/g, "\n  "),
 		);
-		// The verbatim shape an MCP-backed backend emits.
+		// Other keys beside version and doc, sorted.
 		expect(
 			sigmaOf(
 				"c1",

@@ -35,15 +35,6 @@ export declare const DEFAULT_TOOL_CYCLES = 4;
  */
 export declare const MAX_TOOL_CYCLES = 20;
 /**
- * The names a `state_commit` tool result is accepted under: the local tool name registered by
- * `src/entrypoint`, and the MCP-style `mcp__sproot__state_commit` for callers that front this
- * module with an MCP-backed tool.
- *
- * Names are matched exactly, not by suffix: `mcp__sproot-engram__state_commit` is a different
- * tool and is not eligible to become Σ.
- */
-export declare const STATE_COMMIT_TOOL_NAMES: readonly string[];
-/**
  * Payload keys: version is a JSON number and doc a JSON object. Both reach the
  * prompt as exact sliced bytes. Success is determined separately by pi's isError flag.
  */
@@ -86,13 +77,15 @@ export declare function quoted(raw: string | undefined): string;
 export declare function stateWindowSetting(options: StateWindowOptions): StateWindowConfig | StateWindowOff;
 /** The mode's configuration, or null when it is off (the default, kill-switched, or malformed). */
 export declare function resolveStateWindow(options: StateWindowOptions): StateWindowConfig | null;
+/** Whether `name` is the `state_commit` tool `src/entrypoint` registers, matched exactly. */
 export declare function isStateCommitToolName(name: unknown): boolean;
+/** Whether `name` is the `state_get` tool `src/entrypoint` registers, matched exactly. */
 export declare function isStateGetToolName(name: unknown): boolean;
 /** A tool result's payload as text, from a string, an array of parts, or any other JSON value. */
 export declare function toolResultText(content: unknown): string;
 /** One finalized `state_commit` result that pi reported successful. */
 export interface CachedStateCommit {
-    /** The name it arrived under: one of STATE_COMMIT_TOOL_NAMES. */
+    /** The name it arrived under: `state_commit`. */
     toolName: string;
     /** pi's id for the call it answered. */
     toolCallId: string;
